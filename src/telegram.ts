@@ -24,7 +24,28 @@ export type TelegramOptions = ClientOptions & {
 };
 
 /** sendMessage: "1-4096 characters after entities parsing". */
-export const TELEGRAM_LIMITS: Limits = { textMaxLength: 4096 };
+export const TELEGRAM_LIMITS: Limits = {
+  textMaxLength: 4096,
+  // sendPhoto / sendVideo: caption "0-1024 characters after entities parsing".
+  captionMaxLength: 1024,
+  // sendMediaGroup: "must include 2-10 items".
+  mediaMaxCount: 10,
+  // "Sending files": 10 MB for photos, 50 MB for other files, by multipart upload.
+  imageMaxBytes: 10 * 1024 * 1024,
+  videoMaxBytes: 50 * 1024 * 1024,
+};
+
+/** What a post does in the chat besides appearing. All optional; defaults are Telegram's. */
+export type TelegramPublishOptions = {
+  /** False sends silently (`disable_notification`). */
+  notify?: boolean;
+  /** False hides link previews (`link_preview_options.is_disabled`); text-only messages. */
+  linkPreview?: boolean;
+  /** True forbids forwarding and saving (`protect_content`). */
+  protect?: boolean;
+  /** True pins the message; needs `can_edit_messages` (channel) or `can_pin_messages` (group). */
+  pin?: boolean;
+};
 
 /**
  * What a person types to name their chat: "@name", "name", "t.me/name" or a numeric id.
@@ -49,13 +70,15 @@ export function createTelegram(options: TelegramOptions) {
   /** Calls one Bot API method; `on400` says what a refusal means for this method. */
   async function call(
     method: string,
-    parameters: Record<string, unknown>,
+    parameters: Record<string, unknown> | FormData,
     on400: SdkErrorCode = "invalid_request",
   ): Promise<unknown> {
+    const form = parameters instanceof FormData;
     const response = await send("telegram", options, `${base}/${method}`, {
       method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(parameters),
+      // Files travel as multipart/form-data (the runtime writes that header with its boundary).
+      ...(form ? {} : { headers: { "content-type": "application/json" } }),
+      body: form ? parameters : JSON.stringify(parameters),
     });
     const body = asRecord(response.body);
     if (body.ok === true) return body.result;
@@ -155,20 +178,75 @@ export function createTelegram(options: TelegramOptions) {
       return { bytes: new Uint8Array(await response.arrayBuffer()), type: "image/jpeg" };
     },
 
-    /** Publishes a text message, sent as plain text (no formatting syntax to escape). */
-    async publish(input: {
-      accountId: string;
-      handle?: string | null;
-      post: PostInput;
-    }): Promise<Published> {
+    /**
+     * Publishes a message, sent as plain text (no formatting syntax to escape): text alone,
+     * one photo or video with the text as its caption, or an album of 2 to 10.
+     */
+    async publish(
+      input: {
+        accountId: string;
+        handle?: string | null;
+        post: PostInput;
+      } & TelegramPublishOptions,
+    ): Promise<Published> {
       const issue = validatePost(TELEGRAM_LIMITS, input.post)[0];
       if (issue) throw new SdkError("telegram", "invalid_request", { detail: issue.code });
-      const message = asRecord(
-        await call("sendMessage", { chat_id: input.accountId, text: input.post.text.trim() }),
-      );
+      const text = input.post.text.trim();
+      const media = input.post.media ?? [];
+      const common = {
+        chat_id: input.accountId,
+        ...(input.notify === false ? { disable_notification: true } : {}),
+        ...(input.protect === true ? { protect_content: true } : {}),
+      };
+
+      let sent: unknown;
+      if (media.length === 0) {
+        sent = await call("sendMessage", {
+          ...common,
+          text,
+          ...(input.linkPreview === false ? { link_preview_options: { is_disabled: true } } : {}),
+        });
+      } else {
+        const form = new FormData();
+        for (const [key, value] of Object.entries(common)) form.set(key, String(value));
+        const file = (item: (typeof media)[number]) =>
+          new File([item.bytes as BlobPart], item.name, { type: item.mime });
+        const first = media[0];
+        if (media.length === 1 && first) {
+          if (text) form.set("caption", text);
+          form.set(first.type === "video" ? "video" : "photo", file(first));
+          sent = await call(first.type === "video" ? "sendVideo" : "sendPhoto", form);
+        } else {
+          // An album: each file is a multipart field named by "attach://<name>"; the caption
+          // of the first item is the one shown under the album.
+          form.set(
+            "media",
+            JSON.stringify(
+              media.map((item, index) => ({
+                type: item.type === "video" ? "video" : "photo",
+                media: `attach://file${index}`,
+                ...(index === 0 && text ? { caption: text } : {}),
+              })),
+            ),
+          );
+          media.forEach((item, index) => form.set(`file${index}`, file(item)));
+          sent = await call("sendMediaGroup", form);
+        }
+      }
+
+      const message = asRecord(Array.isArray(sent) ? sent[0] : sent);
       const id = String(message.message_id);
+      const warnings: string[] = [];
+      if (input.pin === true) {
+        // The message is out: a refused pin is reported, never thrown.
+        await call("pinChatMessage", {
+          chat_id: input.accountId,
+          message_id: message.message_id,
+          disable_notification: true,
+        }).catch(() => warnings.push("pin_refused"));
+      }
       // Public chats have t.me/<name>/<message> links (Telegram's convention, not in the API docs).
-      return { id, url: input.handle ? `https://t.me/${input.handle}/${id}` : null };
+      return { id, url: input.handle ? `https://t.me/${input.handle}/${id}` : null, warnings };
     },
 
     /** Makes the bot leave a chat, when a channel is disconnected. */

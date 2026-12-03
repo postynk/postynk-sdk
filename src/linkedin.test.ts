@@ -78,6 +78,7 @@ test("publishing sends an escaped public post with the version headers", async (
   expect(published).toEqual({
     id: "urn:li:share:42",
     url: "https://www.linkedin.com/feed/update/urn:li:share:42/",
+    warnings: [],
   });
   expect(sent[0]?.url).toBe("https://api.linkedin.com/rest/posts");
   expect(sent[0]?.headers.get("linkedin-version")).toBe("202611");

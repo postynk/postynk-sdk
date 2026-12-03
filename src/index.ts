@@ -4,6 +4,7 @@ export {
   type Account,
   type ClientOptions,
   type Limits,
+  type MediaInput,
   type PostInput,
   type PostIssue,
   type Published,
@@ -17,6 +18,7 @@ export {
   LINKEDIN_VERSION,
   type LinkedIn,
   type LinkedInOptions,
+  type LinkedInVisibility,
 } from "./linkedin.ts";
 export {
   createTelegram,
@@ -24,6 +26,7 @@ export {
   TELEGRAM_LIMITS,
   type Telegram,
   type TelegramOptions,
+  type TelegramPublishOptions,
 } from "./telegram.ts";
 
 import { LINKEDIN_LIMITS } from "./linkedin.ts";

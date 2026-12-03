@@ -56,8 +56,7 @@ for (const [network, create] of Object.entries(clients)) {
 }
 
 test("limits count characters the way people do", () => {
-  expect(validatePost({ textMaxLength: 3 }, { text: "🎉🎉🎉" })).toEqual([]);
-  expect(validatePost({ textMaxLength: 3 }, { text: "abcd" })).toEqual([
-    { code: "text_too_long", limit: 3 },
-  ]);
+  const limits = { ...NETWORK_LIMITS.telegram, textMaxLength: 3 };
+  expect(validatePost(limits, { text: "🎉🎉🎉" })).toEqual([]);
+  expect(validatePost(limits, { text: "abcd" })).toEqual([{ code: "text_too_long", limit: 3 }]);
 });

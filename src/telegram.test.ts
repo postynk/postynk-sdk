@@ -76,7 +76,11 @@ test("publishing sends plain text and returns the public link when there is one"
     chat_id: "-1001",
     text: "Promo *-20 %* _ce soir_",
   });
-  expect(published).toEqual({ id: "12", url: "https://t.me/atelierkoffi/12" });
+  expect(published).toEqual({
+    id: "12",
+    url: "https://t.me/atelierkoffi/12",
+    warnings: [],
+  });
 });
 
 test("error codes become typed errors, with the wait asked by Telegram", async () => {

@@ -15,7 +15,15 @@ export function fakeFetch(
       method: init?.method ?? "GET",
       headers: new Headers(init?.headers),
       body:
-        body instanceof URLSearchParams ? body.toString() : typeof body === "string" ? body : "",
+        body instanceof URLSearchParams
+          ? body.toString()
+          : typeof body === "string"
+            ? body
+            : body instanceof FormData
+              ? `form:${[...body.keys()].join(",")}`
+              : body instanceof Uint8Array
+                ? `bytes:${body.byteLength}`
+                : "",
     });
     return new Response(answer.body === undefined ? null : JSON.stringify(answer.body), {
       status: answer.status ?? 200,

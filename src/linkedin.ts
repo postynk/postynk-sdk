@@ -4,6 +4,8 @@
  * - shared/authentication/authorization-code-flow (3-legged OAuth, 60-day access tokens);
  * - consumer/integrations/self-serve/sign-in-with-linkedin-v2 (OpenID Connect, /v2/userinfo);
  * - marketing/community-management/shares/posts-api and little-text-format (POST /rest/posts);
+ * - shares/images-api, vector-asset-api and multiimage-post-api (2 to 20 images),
+ *   shares/comments-api (socialActions);
  * - shared/api-guide/concepts/error-handling and marketing/versioning.
  * Scope today: a member's own profile ("Sign In with LinkedIn using OpenID Connect" and
  * "Share on LinkedIn" products). Company pages need the vetted Community Management API.
@@ -43,7 +45,19 @@ export const LINKEDIN_SCOPES = ["openid", "profile", "w_member_social"] as const
  * The documentation gives no figure for `commentary`; 3000 is the limit LinkedIn applies in
  * its own editor. A longer text is refused by the API with FIELD_LENGTH_TOO_LONG.
  */
-export const LINKEDIN_LIMITS: Limits = { textMaxLength: 3000 };
+export const LINKEDIN_LIMITS: Limits = {
+  textMaxLength: 3000,
+  captionMaxLength: 3000,
+  // MultiImage API: "minimum of 2 images and maximum of 20 images".
+  mediaMaxCount: 20,
+  // The Images API gives a pixel limit, not a weight; 10 MB keeps uploads reasonable.
+  imageMaxBytes: 10 * 1024 * 1024,
+  // Videos need the multi-part Videos API: not written yet.
+  videoMaxBytes: 0,
+};
+
+/** Who sees a member's post. */
+export type LinkedInVisibility = "public" | "connections";
 
 /**
  * `commentary` uses the "little text format": every reserved character must be escaped with
@@ -84,6 +98,13 @@ export function createLinkedIn(options: LinkedInOptions) {
         );
     }
   }
+
+  const jsonHeaders = (accessToken: string) => ({
+    authorization: `Bearer ${accessToken}`,
+    "content-type": "application/json",
+    "linkedin-version": version,
+    "x-restli-protocol-version": "2.0.0",
+  });
 
   async function requestToken(parameters: Record<string, string>): Promise<Tokens> {
     const response = await send("linkedin", options, `${authBase}/oauth/v2/accessToken`, {
@@ -183,26 +204,58 @@ export function createLinkedIn(options: LinkedInOptions) {
       };
     },
 
-    /** Publishes a public text post on the member's profile. */
+    /**
+     * Publishes a post on the member's profile: text, with one image or several. Images are
+     * uploaded first; if the post is then refused, nothing is visible on LinkedIn.
+     */
     async publish(input: {
       accessToken: string;
       accountId: string;
       post: PostInput;
+      visibility?: LinkedInVisibility;
     }): Promise<Published> {
       const issue = validatePost(LINKEDIN_LIMITS, input.post)[0];
       if (issue) throw new SdkError("linkedin", "invalid_request", { detail: issue.code });
+      const headers = jsonHeaders(input.accessToken);
+      const images: string[] = [];
+      for (const item of input.post.media ?? []) {
+        const started = await send(
+          "linkedin",
+          options,
+          `${apiBase}/rest/images?action=initializeUpload`,
+          {
+            method: "POST",
+            headers,
+            body: JSON.stringify({ initializeUploadRequest: { owner: input.accountId } }),
+          },
+        );
+        const value = asRecord(asRecord(started.body).value);
+        const uploadUrl = asString(value.uploadUrl);
+        const image = asString(value.image);
+        if (started.status !== 200 || !uploadUrl || !image) fail(started);
+        // "Use a PUT method"; "The upload call requires a valid OAuth token" (vector-asset-api).
+        const uploaded = await send("linkedin", options, uploadUrl, {
+          method: "PUT",
+          headers: { authorization: `Bearer ${input.accessToken}` },
+          body: item.bytes as BodyInit,
+        });
+        if (uploaded.status >= 300) fail(uploaded);
+        images.push(image);
+      }
+      const content =
+        images.length === 1
+          ? { content: { media: { id: images[0] } } }
+          : images.length > 1
+            ? { content: { multiImage: { images: images.map((id) => ({ id })) } } }
+            : {};
       const response = await send("linkedin", options, `${apiBase}/rest/posts`, {
         method: "POST",
-        headers: {
-          authorization: `Bearer ${input.accessToken}`,
-          "content-type": "application/json",
-          "linkedin-version": version,
-          "x-restli-protocol-version": "2.0.0",
-        },
+        headers,
         body: JSON.stringify({
           author: input.accountId,
           commentary: escapeLittleText(input.post.text.trim()),
-          visibility: "PUBLIC",
+          visibility: input.visibility === "connections" ? "CONNECTIONS" : "PUBLIC",
+          ...content,
           distribution: {
             feedDistribution: "MAIN_FEED",
             targetEntities: [],
@@ -214,7 +267,31 @@ export function createLinkedIn(options: LinkedInOptions) {
       });
       const id = response.headers.get("x-restli-id");
       if (response.status !== 201 || !id) fail(response);
-      return { id, url: `https://www.linkedin.com/feed/update/${id}/` };
+      return { id, url: `https://www.linkedin.com/feed/update/${id}/`, warnings: [] };
+    },
+
+    /** Adds a comment under a post, as the member (used for a "first comment"). */
+    async comment(input: {
+      accessToken: string;
+      accountId: string;
+      postId: string;
+      text: string;
+    }): Promise<void> {
+      const response = await send(
+        "linkedin",
+        options,
+        `${apiBase}/rest/socialActions/${encodeURIComponent(input.postId)}/comments`,
+        {
+          method: "POST",
+          headers: jsonHeaders(input.accessToken),
+          body: JSON.stringify({
+            actor: input.accountId,
+            object: input.postId,
+            message: { text: input.text.trim() },
+          }),
+        },
+      );
+      if (response.status !== 201) fail(response);
     },
   };
 }
