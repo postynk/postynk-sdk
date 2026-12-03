@@ -1,0 +1,222 @@
+/*
+ * LinkedIn, written from the official documentation read on 2026-12-03
+ * (https://learn.microsoft.com/en-us/linkedin):
+ * - shared/authentication/authorization-code-flow (3-legged OAuth, 60-day access tokens);
+ * - consumer/integrations/self-serve/sign-in-with-linkedin-v2 (OpenID Connect, /v2/userinfo);
+ * - marketing/community-management/shares/posts-api and little-text-format (POST /rest/posts);
+ * - shared/api-guide/concepts/error-handling and marketing/versioning.
+ * Scope today: a member's own profile ("Sign In with LinkedIn using OpenID Connect" and
+ * "Share on LinkedIn" products). Company pages need the vetted Community Management API.
+ */
+import { SdkError } from "./errors.ts";
+import { asRecord, asString, send, type HttpResponse } from "./http.ts";
+import {
+  validatePost,
+  type Account,
+  type ClientOptions,
+  type Limits,
+  type PostInput,
+  type Published,
+  type Tokens,
+} from "./types.ts";
+
+export type LinkedInOptions = ClientOptions & {
+  clientId: string;
+  clientSecret: string;
+  /**
+   * API version sent as `Linkedin-Version` (YYYYMM). A version is supported for at least a
+   * year, then answers 426: raise this default when a newer version has been read and tested.
+   */
+  version?: string;
+  /** Override the hosts (tests and local sandboxes only). */
+  authBaseUrl?: string;
+  apiBaseUrl?: string;
+};
+
+/** 202611 was the latest version on 2026-12-03 (sunset 2027-11-16). */
+export const LINKEDIN_VERSION = "202611";
+
+/** What Postynk needs for a member profile: identity, and posting as the member. */
+export const LINKEDIN_SCOPES = ["openid", "profile", "w_member_social"] as const;
+
+/**
+ * The documentation gives no figure for `commentary`; 3000 is the limit LinkedIn applies in
+ * its own editor. A longer text is refused by the API with FIELD_LENGTH_TOO_LONG.
+ */
+export const LINKEDIN_LIMITS: Limits = { textMaxLength: 3000 };
+
+/**
+ * `commentary` uses the "little text format": every reserved character must be escaped with
+ * a backslash, even when it is not part of a mention or a hashtag template.
+ */
+export function escapeLittleText(text: string): string {
+  return text.replace(/[|{}@[\]()<>#\\*_~]/g, (character) => `\\${character}`);
+}
+
+export function createLinkedIn(options: LinkedInOptions) {
+  const authBase = options.authBaseUrl ?? "https://www.linkedin.com";
+  const apiBase = options.apiBaseUrl ?? "https://api.linkedin.com";
+  const version = options.version ?? LINKEDIN_VERSION;
+
+  function fail(response: HttpResponse): never {
+    const body = asRecord(response.body);
+    const detail = asString(body.message) ?? asString(body.error_description) ?? undefined;
+    const base = { status: response.status, ...(detail ? { detail } : {}) };
+    switch (response.status) {
+      case 401:
+        // "Expired access token", "The token has been revoked".
+        throw new SdkError("linkedin", "auth_expired", base);
+      case 403:
+        throw new SdkError("linkedin", "permission_denied", base);
+      case 404:
+        throw new SdkError("linkedin", "not_found", base);
+      case 426:
+        // The pinned Linkedin-Version was sunset: the SDK must be updated.
+        throw new SdkError("linkedin", "configuration", base);
+      case 429:
+        // Daily limits reset at midnight UTC; LinkedIn sends no Retry-After.
+        throw new SdkError("linkedin", "rate_limited", base);
+      default:
+        throw new SdkError(
+          "linkedin",
+          response.status >= 500 ? "unavailable" : "invalid_request",
+          base,
+        );
+    }
+  }
+
+  async function requestToken(parameters: Record<string, string>): Promise<Tokens> {
+    const response = await send("linkedin", options, `${authBase}/oauth/v2/accessToken`, {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        ...parameters,
+        client_id: options.clientId,
+        client_secret: options.clientSecret,
+      }),
+    });
+    const body = asRecord(response.body);
+    const accessToken = asString(body.access_token);
+    if (response.status !== 200 || !accessToken) {
+      const error = asString(body.error);
+      if (error === "invalid_client") {
+        throw new SdkError("linkedin", "configuration", { status: response.status, detail: error });
+      }
+      // A code or refresh token that is invalid, expired or revoked: the member must agree again.
+      if (response.status === 400) {
+        throw new SdkError("linkedin", "auth_expired", {
+          status: 400,
+          detail: asString(body.error_description) ?? error ?? "token refused",
+        });
+      }
+      fail(response);
+    }
+    const now = Date.now();
+    const seconds = (value: unknown) => (typeof value === "number" ? value : null);
+    const refreshToken = asString(body.refresh_token);
+    const refreshLifetime = seconds(body.refresh_token_expires_in);
+    return {
+      accessToken,
+      expiresAt: new Date(now + (seconds(body.expires_in) ?? 0) * 1000),
+      refreshToken,
+      refreshExpiresAt:
+        refreshToken && refreshLifetime ? new Date(now + refreshLifetime * 1000) : null,
+      scopes: (asString(body.scope) ?? "").split(/[\s,]+/).filter(Boolean),
+    };
+  }
+
+  return {
+    id: "linkedin" as const,
+    limits: LINKEDIN_LIMITS,
+
+    /**
+     * Where to send the member to give their agreement. `state` must be random, kept on the
+     * server and compared when the member comes back. `redirectUri` must be registered in the
+     * LinkedIn app and match exactly.
+     */
+    authorizationUrl(input: { redirectUri: string; state: string }): string {
+      const url = new URL(`${authBase}/oauth/v2/authorization`);
+      url.search = new URLSearchParams({
+        response_type: "code",
+        client_id: options.clientId,
+        redirect_uri: input.redirectUri,
+        state: input.state,
+        scope: LINKEDIN_SCOPES.join(" "),
+      }).toString();
+      return url.toString();
+    },
+
+    /** Trades the `code` received on the redirect URI (valid 30 minutes) for tokens. */
+    exchangeCode(input: { code: string; redirectUri: string }): Promise<Tokens> {
+      return requestToken({
+        grant_type: "authorization_code",
+        code: input.code,
+        redirect_uri: input.redirectUri,
+      });
+    },
+
+    /**
+     * New tokens from a refresh token. Only approved partner apps receive refresh tokens:
+     * for the others, `Tokens.refreshToken` is null and the member agrees again every 60 days.
+     */
+    refresh(refreshToken: string): Promise<Tokens> {
+      return requestToken({ grant_type: "refresh_token", refresh_token: refreshToken });
+    },
+
+    /** The member behind an access token (OpenID Connect userinfo). */
+    async getAccount(accessToken: string): Promise<Account> {
+      const response = await send("linkedin", options, `${apiBase}/v2/userinfo`, {
+        headers: { authorization: `Bearer ${accessToken}` },
+      });
+      if (response.status !== 200) fail(response);
+      const body = asRecord(response.body);
+      const sub = asString(body.sub);
+      if (!sub) throw new SdkError("linkedin", "unavailable", { detail: "userinfo without sub" });
+      return {
+        network: "linkedin",
+        // The Posts API expects the author as a person URN built from the OpenID `sub`.
+        id: `urn:li:person:${sub}`,
+        kind: "profile",
+        name: asString(body.name) ?? "LinkedIn",
+        handle: null,
+        avatarUrl: asString(body.picture),
+      };
+    },
+
+    /** Publishes a public text post on the member's profile. */
+    async publish(input: {
+      accessToken: string;
+      accountId: string;
+      post: PostInput;
+    }): Promise<Published> {
+      const issue = validatePost(LINKEDIN_LIMITS, input.post)[0];
+      if (issue) throw new SdkError("linkedin", "invalid_request", { detail: issue.code });
+      const response = await send("linkedin", options, `${apiBase}/rest/posts`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${input.accessToken}`,
+          "content-type": "application/json",
+          "linkedin-version": version,
+          "x-restli-protocol-version": "2.0.0",
+        },
+        body: JSON.stringify({
+          author: input.accountId,
+          commentary: escapeLittleText(input.post.text.trim()),
+          visibility: "PUBLIC",
+          distribution: {
+            feedDistribution: "MAIN_FEED",
+            targetEntities: [],
+            thirdPartyDistributionChannels: [],
+          },
+          lifecycleState: "PUBLISHED",
+          isReshareDisabledByAuthor: false,
+        }),
+      });
+      const id = response.headers.get("x-restli-id");
+      if (response.status !== 201 || !id) fail(response);
+      return { id, url: `https://www.linkedin.com/feed/update/${id}/` };
+    },
+  };
+}
+
+export type LinkedIn = ReturnType<typeof createLinkedIn>;

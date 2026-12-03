@@ -1,0 +1,53 @@
+# @postynk/sdk
+
+Connect social accounts and publish posts, **one network at a time**. Each network is written
+from its official documentation (the date it was read is at the top of its file), behind one
+contract: the same account shape, the same limits, the same typed errors.
+
+| Network  | Connects                            | Publishes | Notes                                                         |
+| -------- | ----------------------------------- | --------- | ------------------------------------------------------------- |
+| LinkedIn | A member profile (OAuth 2.0)        | Text      | Company pages need LinkedIn's vetted Community Management API |
+| Telegram | A channel or a group, through a bot | Text      | Public chats by `@name`, any chat by numeric id               |
+
+Media (images, video) arrives with the next versions.
+
+## Use
+
+```ts
+import { createLinkedIn, createTelegram, SdkError } from "@postynk/sdk";
+
+const linkedin = createLinkedIn({ clientId, clientSecret });
+const url = linkedin.authorizationUrl({ redirectUri, state }); // send the member there
+const tokens = await linkedin.exchangeCode({ code, redirectUri }); // when they come back
+const account = await linkedin.getAccount(tokens.accessToken);
+await linkedin.publish({ accessToken: tokens.accessToken, accountId: account.id, post: { text } });
+
+const telegram = createTelegram({ botToken });
+const channel = await telegram.getAccount("@mychannel");
+await telegram.assertCanPublish(channel); // sends nothing
+await telegram.publish({ accountId: channel.id, handle: channel.handle, post: { text } });
+```
+
+Every failure is an `SdkError` with a `code` the app can act on (`auth_expired`,
+`permission_denied`, `not_found`, `invalid_request`, `rate_limited`, `unavailable`,
+`configuration`), `retryable`, and `retryAfterSeconds` when the network says how long to wait.
+`detail` holds the network's own message, for logs only.
+
+Tokens and bot tokens are secrets: store them encrypted, never send them to a browser. The SDK
+keeps nothing and logs nothing.
+
+## Develop
+
+```bash
+bun install
+bun run check   # format, types, tests, build
+```
+
+Tests never call a real network: `src/testing.ts` scripts the HTTP answers, and
+`src/contract.test.ts` holds what every network must honour. To add a network: read its official
+documentation today, write `src/<network>.ts` with the sources and the date at the top, add it
+to the contract tests.
+
+## Licence
+
+MIT. Written from the networks' public documentation; no code from other projects.

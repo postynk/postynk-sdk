@@ -1,0 +1,63 @@
+import { expect, test } from "bun:test";
+import { NETWORK_LIMITS, SdkError, createLinkedIn, createTelegram, validatePost } from "./index.ts";
+import { fakeFetch } from "./testing.ts";
+
+/*
+ * What every network must honour, whatever its API looks like. A new network is added to
+ * `clients` and must pass without changing these tests.
+ */
+const clients = {
+  linkedin: (fetch: typeof globalThis.fetch) => {
+    const client = createLinkedIn({ clientId: "c", clientSecret: "s", fetch });
+    return {
+      client,
+      publish: (text: string) =>
+        client.publish({ accessToken: "AT", accountId: "urn:li:person:1", post: { text } }),
+    };
+  },
+  telegram: (fetch: typeof globalThis.fetch) => {
+    const client = createTelegram({ botToken: "1:T", fetch });
+    return {
+      client,
+      publish: (text: string) => client.publish({ accountId: "-1001", post: { text } }),
+    };
+  },
+};
+
+for (const [network, create] of Object.entries(clients)) {
+  test(`${network}: declares its id and its limits`, () => {
+    const { client } = create(fakeFetch([]).fetch);
+    expect(client.id as string).toBe(network);
+    expect(client.limits).toBe(NETWORK_LIMITS[client.id]);
+    expect(client.limits.textMaxLength).toBeGreaterThan(0);
+  });
+
+  test(`${network}: refuses an empty or too long post without calling the network`, async () => {
+    const { fetch, sent } = fakeFetch([]);
+    const { client, publish } = create(fetch);
+    for (const text of ["", "   ", "x".repeat(client.limits.textMaxLength + 1)]) {
+      const error = await publish(text).catch((caught: unknown) => caught);
+      expect(error).toBeInstanceOf(SdkError);
+      expect(error).toMatchObject({ code: "invalid_request", retryable: false });
+    }
+    expect(sent).toHaveLength(0);
+  });
+
+  test(`${network}: an unreachable network is a retryable error, never a raw exception`, async () => {
+    const down = (async () => {
+      throw new TypeError("fetch failed");
+    }) as unknown as typeof globalThis.fetch;
+    const error = await create(down)
+      .publish("Bonjour")
+      .catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(SdkError);
+    expect(error).toMatchObject({ code: "unavailable", retryable: true, network });
+  });
+}
+
+test("limits count characters the way people do", () => {
+  expect(validatePost({ textMaxLength: 3 }, { text: "🎉🎉🎉" })).toEqual([]);
+  expect(validatePost({ textMaxLength: 3 }, { text: "abcd" })).toEqual([
+    { code: "text_too_long", limit: 3 },
+  ]);
+});
