@@ -1,0 +1,340 @@
+/*
+ * Facebook Pages and Instagram professional accounts, both reached through Facebook Login
+ * (Graph API, graph.facebook.com). Written from Meta's documentation, version v27.0:
+ * - facebook-login/guides/advanced/manual-flow and …/access-tokens/get-long-lived
+ * - pages-api/posts, graph-api/reference/page/photos
+ * - instagram-platform/instagram-api-with-facebook-login/get-started
+ * - instagram-platform/content-publishing, …/reference/ig-user/media and …/media_publish
+ * - graph-api/guides/error-handling, instagram-platform/…/reference/error-codes
+ */
+import { SdkError, type NetworkId, type SdkErrorCode } from "./errors.ts";
+import { asRecord, asString, send, type HttpResponse } from "./http.ts";
+import {
+  validatePost,
+  type Account,
+  type ClientOptions,
+  type Limits,
+  type PostInput,
+  type Published,
+  type Tokens,
+} from "./types.ts";
+
+export type MetaOptions = ClientOptions & {
+  appId: string;
+  appSecret: string;
+  /** Graph API version; raise it when a newer one has been read and tested. */
+  version?: string;
+  /** Override the hosts (tests and local sandboxes only). */
+  authBaseUrl?: string;
+  apiBaseUrl?: string;
+};
+
+export const META_VERSION = "v27.0";
+
+/** Listing a person's Pages and publishing on them (photos reference, "Permissions"). */
+export const FACEBOOK_SCOPES = [
+  "pages_show_list",
+  "pages_read_engagement",
+  "pages_manage_posts",
+] as const;
+/** Publishing on the Instagram account linked to a Page (content-publishing, "Permissions"). */
+export const INSTAGRAM_SCOPES = [
+  "pages_show_list",
+  "pages_read_engagement",
+  "instagram_basic",
+  "instagram_content_publish",
+] as const;
+
+export const FACEBOOK_LIMITS: Limits = {
+  // The API documentation gives no figure; 63 206 is the limit of Facebook's own composer.
+  textMaxLength: 63_206,
+  captionMaxLength: 63_206,
+  // No maximum is documented for `attached_media`; 10 keeps a post readable.
+  mediaMaxCount: 10,
+  // Photos reference: "4 MB" maximum.
+  imageMaxBytes: 4 * 1024 * 1024,
+  imageTypes: ["image/jpeg", "image/png", "image/gif", "image/bmp", "image/tiff"],
+  // Videos go through another host and an upload session: not written yet.
+  videoMaxBytes: 0,
+};
+
+export const INSTAGRAM_LIMITS: Limits = {
+  // "Maximum 2200 characters, 30 hashtags, and 20 @ tags" (ig-user/media, caption).
+  textMaxLength: 2200,
+  captionMaxLength: 2200,
+  // The guide says 20 per carousel, the error table 10: the lower one is safe.
+  mediaMaxCount: 10,
+  // "8 MB maximum", "JPEG is the only image format supported".
+  imageMaxBytes: 8 * 1024 * 1024,
+  imageTypes: ["image/jpeg"],
+  // Reels are fetched and processed by Instagram over several minutes: not written yet.
+  videoMaxBytes: 0,
+  // Instagram has no text-only post.
+  mediaRequired: true,
+};
+
+/** A Page, or the Instagram account linked to one, with the token that publishes on it. */
+export type MetaAccount = Account & {
+  /** The Page access token: it does not expire while the person keeps their role on the Page. */
+  accessToken: string;
+};
+
+export function createMeta(options: MetaOptions) {
+  const version = options.version ?? META_VERSION;
+  const authBase = options.authBaseUrl ?? "https://www.facebook.com";
+  const api = `${options.apiBaseUrl ?? "https://graph.facebook.com"}/${version}`;
+
+  /** Turns Meta's error object into a typed error ("Handling errors", and Instagram's table). */
+  function fail(network: NetworkId, response: HttpResponse): never {
+    const error = asRecord(asRecord(response.body).error);
+    const code = typeof error.code === "number" ? error.code : 0;
+    const subcode = typeof error.error_subcode === "number" ? error.error_subcode : 0;
+    const detail = asString(error.message) ?? undefined;
+    let kind: SdkErrorCode = response.status >= 500 ? "unavailable" : "invalid_request";
+    // 190: the access token expired or was invalidated; 102: the session is no longer valid.
+    if (code === 190 || code === 102) kind = "auth_expired";
+    // 10 and 200-299: a permission is missing or was removed; 2207050: the account is restricted.
+    else if (code === 10 || (code >= 200 && code <= 299) || subcode === 2207050) {
+      kind = "permission_denied";
+    }
+    // 4, 17, 341, 80001: too many calls; 2207042: Instagram's daily publishing limit.
+    else if ([4, 17, 341, 80001].includes(code) || subcode === 2207042) kind = "rate_limited";
+    // 1, 2: "retry"; 9007: the media is not ready yet; is_transient: Meta says to try again.
+    else if (code === 1 || code === 2 || code === 9007 || error.is_transient === true) {
+      kind = "unavailable";
+    }
+    throw new SdkError(network, kind, { status: response.status, ...(detail ? { detail } : {}) });
+  }
+
+  async function get(network: NetworkId, path: string, parameters: Record<string, string>) {
+    const response = await send(
+      network,
+      options,
+      `${api}${path}?${new URLSearchParams(parameters)}`,
+    );
+    if (response.status !== 200) fail(network, response);
+    return asRecord(response.body);
+  }
+
+  async function post(network: NetworkId, path: string, body: URLSearchParams | FormData) {
+    const response = await send(network, options, `${api}${path}`, { method: "POST", body });
+    if (response.status !== 200) fail(network, response);
+    return asRecord(response.body);
+  }
+
+  async function requestToken(parameters: Record<string, string>) {
+    const query = new URLSearchParams({
+      client_id: options.appId,
+      client_secret: options.appSecret,
+      ...parameters,
+    });
+    const response = await send("facebook", options, `${api}/oauth/access_token?${query}`);
+    const body = asRecord(response.body);
+    const accessToken = asString(body.access_token);
+    if (response.status !== 200 || !accessToken) {
+      const error = asRecord(body.error);
+      // 101: the app ID or secret is wrong. Anything else: the code expired or was already used.
+      throw new SdkError("facebook", error.code === 101 ? "configuration" : "auth_expired", {
+        status: response.status,
+        detail: asString(error.message) ?? "token refused",
+      });
+    }
+    return { accessToken, expiresIn: typeof body.expires_in === "number" ? body.expires_in : null };
+  }
+
+  return {
+    /** Address of Facebook's agreement dialog. `state` comes back unchanged: check it. */
+    authorizationUrl(input: { redirectUri: string; state: string; scopes: readonly string[] }) {
+      const query = new URLSearchParams({
+        client_id: options.appId,
+        redirect_uri: input.redirectUri,
+        state: input.state,
+        response_type: "code",
+        scope: input.scopes.join(","),
+      });
+      return `${authBase}/${version}/dialog/oauth?${query}`;
+    },
+
+    /**
+     * Exchanges the code for a long-lived user token (about 60 days). It is only needed to list
+     * the Pages: the Page tokens read with it are the ones to keep.
+     */
+    async exchangeCode(input: { code: string; redirectUri: string }): Promise<Tokens> {
+      const short = await requestToken({ redirect_uri: input.redirectUri, code: input.code });
+      const long = await requestToken({
+        grant_type: "fb_exchange_token",
+        fb_exchange_token: short.accessToken,
+      });
+      return {
+        accessToken: long.accessToken,
+        expiresAt: new Date(Date.now() + (long.expiresIn ?? 60 * 24 * 3600) * 1000),
+        refreshToken: null,
+        refreshExpiresAt: null,
+        scopes: [],
+      };
+    },
+
+    /**
+     * The Pages the person can publish on and, for each, the Instagram professional account
+     * linked to it when there is one. shortcut: the first 100 Pages only; follow `paging` when
+     * someone manages more.
+     */
+    async listAccounts(userAccessToken: string): Promise<MetaAccount[]> {
+      const pages = await get("facebook", "/me/accounts", {
+        fields: "id,name,access_token,tasks,picture{url}",
+        limit: "100",
+        access_token: userAccessToken,
+      });
+      const accounts: MetaAccount[] = [];
+      for (const item of Array.isArray(pages.data) ? pages.data : []) {
+        const page = asRecord(item);
+        const id = asString(page.id);
+        const accessToken = asString(page.access_token);
+        // "CREATE_CONTENT" is the task that allows publishing; older answers carry no tasks.
+        const tasks = Array.isArray(page.tasks) ? page.tasks : ["CREATE_CONTENT"];
+        if (!id || !accessToken || !tasks.includes("CREATE_CONTENT")) continue;
+        accounts.push({
+          network: "facebook",
+          id,
+          kind: "page",
+          name: asString(page.name) ?? "Facebook",
+          handle: null,
+          avatarUrl: asString(asRecord(asRecord(page.picture).data).url),
+          accessToken,
+        });
+        const linked = await get("instagram", `/${id}`, {
+          fields: "instagram_business_account",
+          access_token: userAccessToken,
+        });
+        const instagramId = asString(asRecord(linked.instagram_business_account).id);
+        if (!instagramId) continue;
+        const profile = await get("instagram", `/${instagramId}`, {
+          fields: "id,username,name,profile_picture_url",
+          access_token: accessToken,
+        });
+        const username = asString(profile.username);
+        accounts.push({
+          network: "instagram",
+          id: instagramId,
+          kind: "profile",
+          name: asString(profile.name) ?? username ?? "Instagram",
+          handle: username,
+          avatarUrl: asString(profile.profile_picture_url),
+          accessToken,
+        });
+      }
+      return accounts;
+    },
+
+    /**
+     * Publishes on a Page: text alone, one photo with the text, or several photos (each is
+     * uploaded unpublished, then attached to one post).
+     */
+    async publishFacebook(input: {
+      accessToken: string;
+      accountId: string;
+      post: PostInput;
+    }): Promise<Published> {
+      const issue = validatePost(FACEBOOK_LIMITS, input.post)[0];
+      if (issue) throw new SdkError("facebook", "invalid_request", { detail: issue.code });
+      const text = input.post.text.trim();
+      const media = input.post.media ?? [];
+      const page = `/${input.accountId}`;
+
+      const upload = async (item: (typeof media)[number], published: boolean) => {
+        const form = new FormData();
+        form.set("access_token", input.accessToken);
+        form.set("source", new File([item.bytes as BlobPart], item.name, { type: item.mime }));
+        if (item.alt?.trim()) form.set("alt_text_custom", item.alt.trim());
+        if (published && text) form.set("caption", text);
+        if (!published) form.set("published", "false");
+        return post("facebook", `${page}/photos`, form);
+      };
+
+      let id: string | null;
+      const only = media[0];
+      if (media.length === 1 && only) {
+        const photo = await upload(only, true);
+        id = asString(photo.post_id) ?? asString(photo.id);
+      } else {
+        const body = new URLSearchParams({ access_token: input.accessToken });
+        if (text) body.set("message", text);
+        let index = 0;
+        for (const item of media) {
+          const photo = await upload(item, false);
+          body.set(`attached_media[${index++}]`, JSON.stringify({ media_fbid: photo.id }));
+        }
+        id = asString((await post("facebook", `${page}/feed`, body)).id);
+      }
+      if (!id) throw new SdkError("facebook", "unavailable", { detail: "post without id" });
+      // "The URL, or permalink, for a Page post is https://www.facebook.com/ + page_post_id".
+      return { id, url: `https://www.facebook.com/${id}`, warnings: [] };
+    },
+
+    /**
+     * Publishes on an Instagram professional account: one image, or a carousel. Instagram
+     * fetches each image itself, so every media needs a public `url` at that moment.
+     */
+    async publishInstagram(input: {
+      accessToken: string;
+      accountId: string;
+      post: PostInput;
+    }): Promise<Published> {
+      const issue = validatePost(INSTAGRAM_LIMITS, input.post)[0];
+      if (issue) throw new SdkError("instagram", "invalid_request", { detail: issue.code });
+      const media = input.post.media ?? [];
+      if (media.some((item) => !item.url)) {
+        throw new SdkError("instagram", "invalid_request", { detail: "media_url_required" });
+      }
+      const text = input.post.text.trim();
+      const user = `/${input.accountId}`;
+      const container = async (parameters: Record<string, string>) => {
+        const created = await post(
+          "instagram",
+          `${user}/media`,
+          new URLSearchParams({ ...parameters, access_token: input.accessToken }),
+        );
+        const id = asString(created.id);
+        if (!id) throw new SdkError("instagram", "unavailable", { detail: "container without id" });
+        return id;
+      };
+      const image = (item: (typeof media)[number]) => ({
+        image_url: item.url ?? "",
+        ...(item.alt?.trim() ? { alt_text: item.alt.trim().slice(0, 1000) } : {}),
+      });
+
+      let creationId: string;
+      const only = media[0];
+      if (media.length === 1 && only) {
+        creationId = await container({ ...image(only), ...(text ? { caption: text } : {}) });
+      } else {
+        const children: string[] = [];
+        for (const item of media) {
+          children.push(await container({ ...image(item), is_carousel_item: "true" }));
+        }
+        creationId = await container({
+          media_type: "CAROUSEL",
+          children: children.join(","),
+          ...(text ? { caption: text } : {}),
+        });
+      }
+      const published = await post(
+        "instagram",
+        `${user}/media_publish`,
+        new URLSearchParams({ creation_id: creationId, access_token: input.accessToken }),
+      );
+      const id = asString(published.id);
+      if (!id) throw new SdkError("instagram", "unavailable", { detail: "media without id" });
+      // The post is out: a link that cannot be read is no reason to fail (or to publish again).
+      const url = await get("instagram", `/${id}`, {
+        fields: "permalink",
+        access_token: input.accessToken,
+      })
+        .then((found) => asString(found.permalink))
+        .catch(() => null);
+      return { id, url, warnings: [] };
+    },
+  };
+}
+
+export type Meta = ReturnType<typeof createMeta>;

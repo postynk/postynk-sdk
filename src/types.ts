@@ -40,6 +40,11 @@ export type MediaInput = {
   mime: string;
   /** File name shown by some networks ("atelier.jpg"). */
   name: string;
+  /**
+   * A public address where the network can fetch the file itself. Needed by the networks that
+   * do not accept uploads (Instagram); the others ignore it.
+   */
+  url?: string;
   /** What the image shows, for people who cannot see it. Sent where the network has a field for it. */
   alt?: string;
 };
@@ -71,6 +76,10 @@ export type Limits = {
   imageMaxBytes: number;
   /** 0 when the client cannot send videos yet. */
   videoMaxBytes: number;
+  /** Image formats accepted ("image/jpeg"…); every format when left out. */
+  imageTypes?: string[];
+  /** True when a post cannot be text alone. */
+  mediaRequired?: boolean;
 };
 
 export type PostIssue = {
@@ -80,6 +89,8 @@ export type PostIssue = {
     | "media_too_many"
     | "media_too_heavy"
     | "media_mixed"
+    | "media_required"
+    | "image_type_unsupported"
     | "video_unsupported";
   limit?: number;
 };
@@ -91,6 +102,7 @@ export function validatePost(limits: Limits, post: PostInput): PostIssue[] {
   const issues: PostIssue[] = [];
   // A media can go alone; a post with neither text nor media cannot.
   if (length === 0 && media.length === 0) issues.push({ code: "text_empty" });
+  else if (limits.mediaRequired && media.length === 0) issues.push({ code: "media_required" });
   const textLimit = media.length > 0 ? limits.captionMaxLength : limits.textMaxLength;
   if (length > textLimit) issues.push({ code: "text_too_long", limit: textLimit });
   if (media.length > limits.mediaMaxCount) {
@@ -99,6 +111,12 @@ export function validatePost(limits: Limits, post: PostInput): PostIssue[] {
   for (const item of media) {
     if (item.type === "video" && limits.videoMaxBytes === 0) {
       issues.push({ code: "video_unsupported" });
+    } else if (
+      item.type === "image" &&
+      limits.imageTypes &&
+      !limits.imageTypes.includes(item.mime)
+    ) {
+      issues.push({ code: "image_type_unsupported" });
     } else {
       const limit = item.type === "video" ? limits.videoMaxBytes : limits.imageMaxBytes;
       if (item.bytes.byteLength > limit) issues.push({ code: "media_too_heavy", limit });

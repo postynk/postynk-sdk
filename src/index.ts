@@ -29,7 +29,20 @@ export {
   type TelegramPublishOptions,
 } from "./telegram.ts";
 
+export {
+  createMeta,
+  FACEBOOK_LIMITS,
+  FACEBOOK_SCOPES,
+  INSTAGRAM_LIMITS,
+  INSTAGRAM_SCOPES,
+  META_VERSION,
+  type Meta,
+  type MetaAccount,
+  type MetaOptions,
+} from "./meta.ts";
+
 import { LINKEDIN_LIMITS } from "./linkedin.ts";
+import { FACEBOOK_LIMITS, INSTAGRAM_LIMITS } from "./meta.ts";
 import { TELEGRAM_LIMITS } from "./telegram.ts";
 import type { NetworkId } from "./errors.ts";
 import type { Limits } from "./types.ts";
@@ -38,4 +51,6 @@ import type { Limits } from "./types.ts";
 export const NETWORK_LIMITS: Record<NetworkId, Limits> = {
   linkedin: LINKEDIN_LIMITS,
   telegram: TELEGRAM_LIMITS,
+  facebook: FACEBOOK_LIMITS,
+  instagram: INSTAGRAM_LIMITS,
 };
