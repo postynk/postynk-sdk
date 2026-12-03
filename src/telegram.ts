@@ -45,7 +45,28 @@ export type TelegramPublishOptions = {
   protect?: boolean;
   /** True pins the message; needs `can_edit_messages` (channel) or `can_pin_messages` (group). */
   pin?: boolean;
+  /** True shows the link preview above the text (`link_preview_options.show_above_text`). */
+  linkPreviewAbove?: boolean;
+  /** True hides photos and videos until tapped (`has_spoiler`). */
+  spoiler?: boolean;
+  /** True shows the text above the photo or video (`show_caption_above_media`). */
+  captionAbove?: boolean;
+  /**
+   * A button under the message that opens a link (`reply_markup.inline_keyboard`). Albums
+   * cannot carry one: it is then left out and reported as the warning "button_unsupported".
+   */
+  button?: { text: string; url: string };
 };
+
+/** A button needs a label and a web address; anything else is refused before sending. */
+function inlineKeyboard(button: TelegramPublishOptions["button"]) {
+  if (!button) return null;
+  const text = button.text.trim();
+  if (!text || text.length > 64 || !/^https?:\/\/\S+$/i.test(button.url.trim())) {
+    throw new SdkError("telegram", "invalid_request", { detail: "button_invalid" });
+  }
+  return { inline_keyboard: [[{ text, url: button.url.trim() }]] };
+}
 
 /**
  * What a person types to name their chat: "@name", "name", "t.me/name" or a numeric id.
@@ -193,6 +214,8 @@ export function createTelegram(options: TelegramOptions) {
       if (issue) throw new SdkError("telegram", "invalid_request", { detail: issue.code });
       const text = input.post.text.trim();
       const media = input.post.media ?? [];
+      const keyboard = inlineKeyboard(input.button);
+      const warnings: string[] = [];
       const common = {
         chat_id: input.accountId,
         ...(input.notify === false ? { disable_notification: true } : {}),
@@ -204,7 +227,12 @@ export function createTelegram(options: TelegramOptions) {
         sent = await call("sendMessage", {
           ...common,
           text,
-          ...(input.linkPreview === false ? { link_preview_options: { is_disabled: true } } : {}),
+          ...(input.linkPreview === false
+            ? { link_preview_options: { is_disabled: true } }
+            : input.linkPreviewAbove === true
+              ? { link_preview_options: { show_above_text: true } }
+              : {}),
+          ...(keyboard ? { reply_markup: keyboard } : {}),
         });
       } else {
         const form = new FormData();
@@ -214,6 +242,9 @@ export function createTelegram(options: TelegramOptions) {
         const first = media[0];
         if (media.length === 1 && first) {
           if (text) form.set("caption", text);
+          if (input.spoiler === true) form.set("has_spoiler", "true");
+          if (input.captionAbove === true && text) form.set("show_caption_above_media", "true");
+          if (keyboard) form.set("reply_markup", JSON.stringify(keyboard));
           form.set(first.type === "video" ? "video" : "photo", file(first));
           sent = await call(first.type === "video" ? "sendVideo" : "sendPhoto", form);
         } else {
@@ -226,17 +257,21 @@ export function createTelegram(options: TelegramOptions) {
                 type: item.type === "video" ? "video" : "photo",
                 media: `attach://file${index}`,
                 ...(index === 0 && text ? { caption: text } : {}),
+                ...(index === 0 && text && input.captionAbove === true
+                  ? { show_caption_above_media: true }
+                  : {}),
+                ...(input.spoiler === true ? { has_spoiler: true } : {}),
               })),
             ),
           );
           media.forEach((item, index) => form.set(`file${index}`, file(item)));
           sent = await call("sendMediaGroup", form);
+          if (keyboard) warnings.push("button_unsupported");
         }
       }
 
       const message = asRecord(Array.isArray(sent) ? sent[0] : sent);
       const id = String(message.message_id);
-      const warnings: string[] = [];
       if (input.pin === true) {
         // The message is out: a refused pin is reported, never thrown.
         await call("pinChatMessage", {

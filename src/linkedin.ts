@@ -67,6 +67,9 @@ export function escapeLittleText(text: string): string {
   return text.replace(/[|{}@[\]()<>#\\*_~]/g, (character) => `\\${character}`);
 }
 
+/** Longest alternative text LinkedIn keeps for an image. */
+const ALT_TEXT_MAX = 4086;
+
 export function createLinkedIn(options: LinkedInOptions) {
   const authBase = options.authBaseUrl ?? "https://www.linkedin.com";
   const apiBase = options.apiBaseUrl ?? "https://api.linkedin.com";
@@ -213,11 +216,13 @@ export function createLinkedIn(options: LinkedInOptions) {
       accountId: string;
       post: PostInput;
       visibility?: LinkedInVisibility;
+      /** False stops other members from reposting it (`isReshareDisabledByAuthor`). */
+      allowReshare?: boolean;
     }): Promise<Published> {
       const issue = validatePost(LINKEDIN_LIMITS, input.post)[0];
       if (issue) throw new SdkError("linkedin", "invalid_request", { detail: issue.code });
       const headers = jsonHeaders(input.accessToken);
-      const images: string[] = [];
+      const images: { id: string; altText?: string }[] = [];
       for (const item of input.post.media ?? []) {
         const started = await send(
           "linkedin",
@@ -240,13 +245,15 @@ export function createLinkedIn(options: LinkedInOptions) {
           body: item.bytes as BodyInit,
         });
         if (uploaded.status >= 300) fail(uploaded);
-        images.push(image);
+        const alt = item.alt?.trim();
+        // "altText" is the image's accessibility text (Posts API, media and multiImage content).
+        images.push({ id: image, ...(alt ? { altText: alt.slice(0, ALT_TEXT_MAX) } : {}) });
       }
       const content =
         images.length === 1
-          ? { content: { media: { id: images[0] } } }
+          ? { content: { media: images[0] } }
           : images.length > 1
-            ? { content: { multiImage: { images: images.map((id) => ({ id })) } } }
+            ? { content: { multiImage: { images } } }
             : {};
       const response = await send("linkedin", options, `${apiBase}/rest/posts`, {
         method: "POST",
@@ -262,7 +269,7 @@ export function createLinkedIn(options: LinkedInOptions) {
             thirdPartyDistributionChannels: [],
           },
           lifecycleState: "PUBLISHED",
-          isReshareDisabledByAuthor: false,
+          isReshareDisabledByAuthor: input.allowReshare === false,
         }),
       });
       const id = response.headers.get("x-restli-id");

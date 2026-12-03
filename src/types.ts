@@ -40,6 +40,8 @@ export type MediaInput = {
   mime: string;
   /** File name shown by some networks ("atelier.jpg"). */
   name: string;
+  /** What the image shows, for people who cannot see it. Sent where the network has a field for it. */
+  alt?: string;
 };
 
 export type PostInput = {

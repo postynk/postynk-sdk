@@ -33,17 +33,26 @@ test("LinkedIn: images are uploaded first, then referenced by the post", async (
   expect(one.sent[1]?.body).toBe("bytes:8");
   const single = JSON.parse(one.sent[2]?.body ?? "{}");
   expect(single.content).toEqual({ media: { id: "urn:li:image:1" } });
+  expect(single.isReshareDisabledByAuthor).toBe(false);
   expect(single.visibility).toBe("CONNECTIONS");
 
   const two = fakeFetch([upload, { status: 201 }, upload2, { status: 201 }, created]);
   await createLinkedIn({ ...app, fetch: two.fetch }).publish({
     accessToken: "AT",
     accountId: "urn:li:person:1",
-    post: { text: "Photos", media: [photo, photo] },
+    post: { text: "Photos", media: [{ ...photo, alt: " Deux mains qui cousent " }, photo] },
+    allowReshare: false,
   });
-  expect(JSON.parse(two.sent[4]?.body ?? "{}").content).toEqual({
-    multiImage: { images: [{ id: "urn:li:image:1" }, { id: "urn:li:image:2" }] },
+  const album = JSON.parse(two.sent[4]?.body ?? "{}");
+  expect(album.content).toEqual({
+    multiImage: {
+      images: [
+        { id: "urn:li:image:1", altText: "Deux mains qui cousent" },
+        { id: "urn:li:image:2" },
+      ],
+    },
   });
+  expect(album.isReshareDisabledByAuthor).toBe(true);
 });
 
 test("LinkedIn: a video is refused before any call (not written yet)", async () => {

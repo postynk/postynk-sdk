@@ -83,6 +83,34 @@ test("publishing sends plain text and returns the public link when there is one"
   });
 });
 
+test("a link button and the place of the link preview travel with the message", async () => {
+  const { fetch, sent } = fakeFetch([ok({ message_id: 3 })]);
+  const telegram = createTelegram({ botToken: "1:T", fetch });
+  await telegram.publish({
+    accountId: "-1001",
+    post: { text: "Inscriptions ouvertes https://exemple.com" },
+    linkPreviewAbove: true,
+    button: { text: " S’inscrire ", url: "https://exemple.com/atelier" },
+  });
+  expect(JSON.parse(sent[0]?.body ?? "{}")).toEqual({
+    chat_id: "-1001",
+    text: "Inscriptions ouvertes https://exemple.com",
+    link_preview_options: { show_above_text: true },
+    reply_markup: {
+      inline_keyboard: [[{ text: "S’inscrire", url: "https://exemple.com/atelier" }]],
+    },
+  });
+  // A button that is not a web link is refused before anything is sent.
+  await expect(
+    telegram.publish({
+      accountId: "-1001",
+      post: { text: "Bonjour" },
+      button: { text: "Voir", url: "javascript:alert(1)" },
+    }),
+  ).rejects.toMatchObject({ code: "invalid_request", detail: "button_invalid" });
+  expect(sent).toHaveLength(1);
+});
+
 test("error codes become typed errors, with the wait asked by Telegram", async () => {
   const cases = [
     [ko(401), "configuration", undefined],
