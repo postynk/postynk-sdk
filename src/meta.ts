@@ -36,6 +36,8 @@ export const FACEBOOK_SCOPES = [
   "pages_show_list",
   "pages_read_engagement",
   "pages_manage_posts",
+  // Commenting as the Page (the "first comment"): object/comments reference.
+  "pages_manage_engagement",
 ] as const;
 /** Publishing on the Instagram account linked to a Page (content-publishing, "Permissions"). */
 export const INSTAGRAM_SCOPES = [
@@ -43,6 +45,8 @@ export const INSTAGRAM_SCOPES = [
   "pages_read_engagement",
   "instagram_basic",
   "instagram_content_publish",
+  // Commenting on the account's own media (the "first comment"): ig-media/comments reference.
+  "instagram_manage_comments",
 ] as const;
 
 export const FACEBOOK_LIMITS: Limits = {
@@ -333,6 +337,23 @@ export function createMeta(options: MetaOptions) {
         .then((found) => asString(found.permalink))
         .catch(() => null);
       return { id, url, warnings: [] };
+    },
+
+    /**
+     * Adds a comment under a post that was just published, as the Page or the Instagram account
+     * itself (a "first comment"): POST /{post-id}/comments with `message`, on both networks.
+     */
+    async comment(input: {
+      network: "facebook" | "instagram";
+      accessToken: string;
+      postId: string;
+      text: string;
+    }): Promise<void> {
+      await post(
+        input.network,
+        `/${input.postId}/comments`,
+        new URLSearchParams({ message: input.text.trim(), access_token: input.accessToken }),
+      );
     },
   };
 }

@@ -25,7 +25,7 @@ test("the agreement address carries the app, the return address, the state and t
     redirect_uri: "https://app.test/retour",
     state: "abc",
     response_type: "code",
-    scope: "pages_show_list,pages_read_engagement,pages_manage_posts",
+    scope: "pages_show_list,pages_read_engagement,pages_manage_posts,pages_manage_engagement",
   });
 });
 
@@ -178,6 +178,21 @@ test("Instagram refuses, before any call, what it cannot publish", async () => {
     detail: "media_url_required",
   });
   expect(sent).toHaveLength(0);
+});
+
+test("a first comment is posted under the post, as the Page or the account", async () => {
+  const { fetch, sent } = fakeFetch([{ body: { id: "134_1_9" } }]);
+  await createMeta({ ...app, fetch }).comment({
+    network: "facebook",
+    accessToken: "PAGE",
+    postId: "134_1",
+    text: " Le lien : https://exemple.com ",
+  });
+  expect(sent[0]?.url).toBe("https://graph.facebook.com/v27.0/134_1/comments");
+  expect(Object.fromEntries(new URLSearchParams(sent[0]?.body))).toEqual({
+    message: "Le lien : https://exemple.com",
+    access_token: "PAGE",
+  });
 });
 
 test("Meta's error codes become typed errors", async () => {
