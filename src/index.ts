@@ -14,6 +14,7 @@ export {
   createLinkedIn,
   escapeLittleText,
   LINKEDIN_LIMITS,
+  LINKEDIN_PAGE_SCOPES,
   LINKEDIN_SCOPES,
   LINKEDIN_VERSION,
   type LinkedIn,

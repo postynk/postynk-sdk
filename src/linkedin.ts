@@ -7,8 +7,13 @@
  * - shares/images-api, vector-asset-api and multiimage-post-api (2 to 20 images),
  *   shares/comments-api (socialActions);
  * - shared/api-guide/concepts/error-handling and marketing/versioning.
- * Scope today: a member's own profile ("Sign In with LinkedIn using OpenID Connect" and
- * "Share on LinkedIn" products). Company pages need the vetted Community Management API.
+ * Scope: a member's own profile ("Sign In with LinkedIn using OpenID Connect" and "Share on
+ * LinkedIn" products), and the company Pages the member administers.
+ *
+ * Pages, read on 2026-12-07: marketing/community-management/community-management-overview,
+ * organizations/organization-access-control-by-role and organization-lookup-api, shares/posts-api.
+ * They need the vetted "Community Management API" product, which LinkedIn only grants to a new
+ * developer app "that doesn't have access to other API products": Pages use an app of their own.
  */
 import { SdkError } from "./errors.ts";
 import { asRecord, asString, send, type HttpResponse } from "./http.ts";
@@ -40,6 +45,19 @@ export const LINKEDIN_VERSION = "202611";
 
 /** What Postynk needs for a member profile: identity, and posting as the member. */
 export const LINKEDIN_SCOPES = ["openid", "profile", "w_member_social"] as const;
+
+/**
+ * What a Page needs: listing the organizations the member administers and reading their name,
+ * posting as the organization, and commenting as it (the Comments API names the "_feed" scope).
+ */
+export const LINKEDIN_PAGE_SCOPES = [
+  "rw_organization_admin",
+  "w_organization_social",
+  "w_organization_social_feed",
+] as const;
+
+/** Roles of a Page that may post with `w_organization_social` (Posts API). */
+const POSTING_ROLES = ["ADMINISTRATOR", "CONTENT_ADMINISTRATOR", "DIRECT_SPONSORED_CONTENT_POSTER"];
 
 /**
  * The documentation gives no figure for `commentary`; 3000 is the limit LinkedIn applies in
@@ -158,14 +176,19 @@ export function createLinkedIn(options: LinkedInOptions) {
      * server and compared when the member comes back. `redirectUri` must be registered in the
      * LinkedIn app and match exactly.
      */
-    authorizationUrl(input: { redirectUri: string; state: string }): string {
+    authorizationUrl(input: {
+      redirectUri: string;
+      state: string;
+      /** `LINKEDIN_PAGE_SCOPES` for company Pages; the member profile's scopes when left out. */
+      scopes?: readonly string[];
+    }): string {
       const url = new URL(`${authBase}/oauth/v2/authorization`);
       url.search = new URLSearchParams({
         response_type: "code",
         client_id: options.clientId,
         redirect_uri: input.redirectUri,
         state: input.state,
-        scope: LINKEDIN_SCOPES.join(" "),
+        scope: (input.scopes ?? LINKEDIN_SCOPES).join(" "),
       }).toString();
       return url.toString();
     },
@@ -208,7 +231,56 @@ export function createLinkedIn(options: LinkedInOptions) {
     },
 
     /**
-     * Publishes a post on the member's profile: text, with one image or several. Images are
+     * The company Pages the member may post on, each as an account whose id is the
+     * organization URN. One lookup per Page: batch lookups are closed to apps in LinkedIn's
+     * "Development" tier.
+     */
+    async listPages(accessToken: string): Promise<Account[]> {
+      const headers = jsonHeaders(accessToken);
+      const acls = await send(
+        "linkedin",
+        options,
+        `${apiBase}/rest/organizationAcls?q=roleAssignee&state=APPROVED&count=100`,
+        { headers },
+      );
+      if (acls.status !== 200) fail(acls);
+      const elements = asRecord(acls.body).elements;
+      const urns = new Set<string>();
+      for (const element of Array.isArray(elements) ? elements : []) {
+        const acl = asRecord(element);
+        const urn = asString(acl.organization) ?? asString(acl.organizationTarget);
+        if (urn && POSTING_ROLES.includes(asString(acl.role) ?? "")) urns.add(urn);
+      }
+      const pages: Account[] = [];
+      for (const urn of urns) {
+        const id = urn.split(":").pop() ?? "";
+        // A role that posts without administering cannot read the Page's details (403).
+        const found = await send("linkedin", options, `${apiBase}/rest/organizations/${id}`, {
+          headers,
+        }).catch(() => null);
+        const page = found?.status === 200 ? asRecord(found.body) : {};
+        // The logo is an asset URN; the Images API gives an address for it, valid a short time.
+        const asset = asString(asRecord(page.logoV2).original)?.split(":").pop();
+        const image = asset
+          ? await send("linkedin", options, `${apiBase}/rest/images/urn:li:image:${asset}`, {
+              headers,
+            }).catch(() => null)
+          : null;
+        pages.push({
+          network: "linkedin",
+          id: urn,
+          kind: "page",
+          name: asString(page.localizedName) ?? `Page ${id}`,
+          handle: asString(page.vanityName),
+          avatarUrl: image?.status === 200 ? asString(asRecord(image.body).downloadUrl) : null,
+        });
+      }
+      return pages;
+    },
+
+    /**
+     * Publishes a post on the member's profile, or on a Page when `accountId` is an
+     * organization URN: text, with one image or several. Images are
      * uploaded first; if the post is then refused, nothing is visible on LinkedIn.
      */
     async publish(input: {
@@ -261,7 +333,11 @@ export function createLinkedIn(options: LinkedInOptions) {
         body: JSON.stringify({
           author: input.accountId,
           commentary: escapeLittleText(input.post.text.trim()),
-          visibility: input.visibility === "connections" ? "CONNECTIONS" : "PUBLIC",
+          // A Page has followers, not connections: its posts are public.
+          visibility:
+            input.visibility === "connections" && !input.accountId.includes(":organization:")
+              ? "CONNECTIONS"
+              : "PUBLIC",
           ...content,
           distribution: {
             feedDistribution: "MAIN_FEED",
@@ -277,7 +353,7 @@ export function createLinkedIn(options: LinkedInOptions) {
       return { id, url: `https://www.linkedin.com/feed/update/${id}/`, warnings: [] };
     },
 
-    /** Adds a comment under a post, as the member (used for a "first comment"). */
+    /** Adds a comment under a post, as the member or the Page (used for a "first comment"). */
     async comment(input: {
       accessToken: string;
       accountId: string;
