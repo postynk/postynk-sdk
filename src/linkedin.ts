@@ -12,8 +12,9 @@
  *
  * Pages, read on 2026-12-07: marketing/community-management/community-management-overview,
  * organizations/organization-access-control-by-role and organization-lookup-api, shares/posts-api.
- * They need the vetted "Community Management API" product, which LinkedIn only grants to a new
- * developer app "that doesn't have access to other API products": Pages use an app of their own.
+ * They need the vetted "Community Management API" product on the developer app. LinkedIn's
+ * overview says to request it on an app "that doesn't have access to other API products":
+ * ask for it first, then add the profile products.
  */
 import { SdkError } from "./errors.ts";
 import { asRecord, asString, send, type HttpResponse } from "./http.ts";
