@@ -185,9 +185,7 @@ test("a Page asks for its own scopes and always posts in public", async () => {
       scopes: LINKEDIN_PAGE_SCOPES,
     }),
   );
-  expect(url.searchParams.get("scope")).toBe(
-    "rw_organization_admin w_organization_social w_organization_social_feed",
-  );
+  expect(url.searchParams.get("scope")).toBe("rw_organization_admin w_organization_social");
   const { fetch, sent } = fakeFetch([
     { status: 201, headers: { "x-restli-id": "urn:li:share:9" } },
   ]);
