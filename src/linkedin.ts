@@ -49,13 +49,12 @@ export const LINKEDIN_SCOPES = ["openid", "profile", "w_member_social"] as const
 
 /**
  * What a Page needs: listing the organizations the member administers and reading their name,
- * posting as the organization, and commenting as it (the Comments API names the "_feed" scope).
+ * and posting as the organization. "w_organization_social" also covers its comments ("Create,
+ * modify, and delete posts, comments, and reactions on your organization's behalf"). The
+ * "_feed" variants are not granted to every Community Management app, and LinkedIn refuses
+ * the whole agreement when one requested scope is missing.
  */
-export const LINKEDIN_PAGE_SCOPES = [
-  "rw_organization_admin",
-  "w_organization_social",
-  "w_organization_social_feed",
-] as const;
+export const LINKEDIN_PAGE_SCOPES = ["rw_organization_admin", "w_organization_social"] as const;
 
 /** Roles of a Page that may post with `w_organization_social` (Posts API). */
 const POSTING_ROLES = ["ADMINISTRATOR", "CONTENT_ADMINISTRATOR", "DIRECT_SPONSORED_CONTENT_POSTER"];
