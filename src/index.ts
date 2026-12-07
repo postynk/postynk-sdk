@@ -40,10 +40,31 @@ export {
   type MetaAccount,
   type MetaOptions,
 } from "./meta.ts";
+export {
+  createYouTube,
+  youtubeTextIssue,
+  YOUTUBE_LIMITS,
+  YOUTUBE_SCOPES,
+  YOUTUBE_TITLE_MAX,
+  type YouTube,
+  type YouTubeOptions,
+  type YouTubePrivacy,
+} from "./youtube.ts";
+export {
+  createTikTok,
+  tiktokChunks,
+  TIKTOK_LIMITS,
+  TIKTOK_SCOPES,
+  type TikTok,
+  type TikTokCreator,
+  type TikTokOptions,
+} from "./tiktok.ts";
 
 import { LINKEDIN_LIMITS } from "./linkedin.ts";
 import { FACEBOOK_LIMITS, INSTAGRAM_LIMITS } from "./meta.ts";
 import { TELEGRAM_LIMITS } from "./telegram.ts";
+import { TIKTOK_LIMITS } from "./tiktok.ts";
+import { YOUTUBE_LIMITS } from "./youtube.ts";
 import type { NetworkId } from "./errors.ts";
 import type { Limits } from "./types.ts";
 
@@ -53,4 +74,6 @@ export const NETWORK_LIMITS: Record<NetworkId, Limits> = {
   telegram: TELEGRAM_LIMITS,
   facebook: FACEBOOK_LIMITS,
   instagram: INSTAGRAM_LIMITS,
+  youtube: YOUTUBE_LIMITS,
+  tiktok: TIKTOK_LIMITS,
 };

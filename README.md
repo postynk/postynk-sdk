@@ -4,12 +4,14 @@ Connect social accounts and publish posts, **one network at a time**. Each netwo
 from its official documentation (the date it was read is at the top of its file), behind one
 contract: the same account shape, the same limits, the same typed errors.
 
-| Network  | Connects                            | Publishes                    | Notes                                                         |
-| -------- | ----------------------------------- | ---------------------------- | ------------------------------------------------------------- |
-| LinkedIn | A member profile (OAuth 2.0)        | Text, images, first comment  | Company pages need LinkedIn's vetted Community Management API |
-| Telegram | A channel or a group, through a bot | Text, photos, videos, albums | Public chats by `@name`, any chat by numeric id               |
-
-LinkedIn videos arrive with a next version.
+| Network   | Connects                                | Publishes                    | Notes                                                           |
+| --------- | --------------------------------------- | ---------------------------- | --------------------------------------------------------------- |
+| LinkedIn  | A member profile (OAuth 2.0)            | Text, images, first comment  | Company pages need LinkedIn's vetted Community Management API   |
+| Telegram  | A channel or a group, through a bot     | Text, photos, videos, albums | Public chats by `@name`, any chat by numeric id                 |
+| Facebook  | Pages, through Facebook Login           | Text, images, first comment  | Videos are not written yet                                      |
+| Instagram | Professional accounts linked to a Page  | Images, carousels            | Videos are not written yet                                      |
+| YouTube   | The person's own channel (Google OAuth) | One video, title and privacy | Refresh tokens last 7 days while the Google app is in "Testing" |
+| TikTok    | A creator profile (Login Kit, OAuth v2) | One video, direct post       | Private accounts and "only me" until TikTok has audited the app |
 
 ## Use
 
