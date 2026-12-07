@@ -167,6 +167,43 @@ export function createLinkedIn(options: LinkedInOptions) {
     };
   }
 
+  /**
+   * An address for a Page's logo, valid a short time, or null. The Page only carries an asset
+   * URN: the Images API turns it into an address; when it refuses (it does for some logos),
+   * the unversioned API still expands the logo into its stored pictures.
+   */
+  async function pageLogo(
+    id: string,
+    asset: string | null,
+    headers: Record<string, string>,
+  ): Promise<string | null> {
+    const key = asset?.split(":").pop();
+    if (key) {
+      const image = await send("linkedin", options, `${apiBase}/rest/images/urn:li:image:${key}`, {
+        headers,
+      }).catch(() => null);
+      const url = image?.status === 200 ? asString(asRecord(image.body).downloadUrl) : null;
+      if (url) return url;
+    }
+    const expanded = await send(
+      "linkedin",
+      options,
+      `${apiBase}/v2/organizations/${id}?projection=(logoV2(original~:playableStreams))`,
+      {
+        headers: {
+          authorization: headers.authorization ?? "",
+          "x-restli-protocol-version": "2.0.0",
+        },
+      },
+    ).catch(() => null);
+    if (expanded?.status !== 200) return null;
+    const pictures = asRecord(asRecord(asRecord(expanded.body).logoV2)["original~"]).elements;
+    // The pictures go from the smallest to the largest: the last one is the sharpest.
+    const last = Array.isArray(pictures) ? asRecord(pictures.at(-1)) : {};
+    const identifiers = last.identifiers;
+    return Array.isArray(identifiers) ? asString(asRecord(identifiers[0]).identifier) : null;
+  }
+
   return {
     id: "linkedin" as const,
     limits: LINKEDIN_LIMITS,
@@ -259,20 +296,14 @@ export function createLinkedIn(options: LinkedInOptions) {
           headers,
         }).catch(() => null);
         const page = found?.status === 200 ? asRecord(found.body) : {};
-        // The logo is an asset URN; the Images API gives an address for it, valid a short time.
-        const asset = asString(asRecord(page.logoV2).original)?.split(":").pop();
-        const image = asset
-          ? await send("linkedin", options, `${apiBase}/rest/images/urn:li:image:${asset}`, {
-              headers,
-            }).catch(() => null)
-          : null;
+        const avatarUrl = await pageLogo(id, asString(asRecord(page.logoV2).original), headers);
         pages.push({
           network: "linkedin",
           id: urn,
           kind: "page",
           name: asString(page.localizedName) ?? `Page ${id}`,
           handle: asString(page.vanityName),
-          avatarUrl: image?.status === 200 ? asString(asRecord(image.body).downloadUrl) : null,
+          avatarUrl,
         });
       }
       return pages;
