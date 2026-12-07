@@ -1,4 +1,4 @@
-export type NetworkId = "linkedin" | "telegram" | "facebook" | "instagram";
+export type NetworkId = "linkedin" | "telegram" | "facebook" | "instagram" | "youtube" | "tiktok";
 
 /**
  * Why a call to a network failed, in terms the calling app can act on:

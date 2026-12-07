@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { SdkError } from "./errors.ts";
-import { createLinkedIn, escapeLittleText } from "./linkedin.ts";
+import { LINKEDIN_PAGE_SCOPES, createLinkedIn, escapeLittleText } from "./linkedin.ts";
 import { fakeFetch } from "./testing.ts";
 
 const app = { clientId: "client", clientSecret: "secret" };
@@ -127,4 +127,78 @@ test("every reserved character of the little text format is escaped", () => {
   expect(escapeLittleText("a|b{c}d@e[f]g(h)i<j>k#l\\m*n_o~p")).toBe(
     "a\\|b\\{c\\}d\\@e\\[f\\]g\\(h\\)i\\<j\\>k\\#l\\\\m\\*n\\_o\\~p",
   );
+});
+
+test("the Pages the member may post on become accounts, with their name and logo", async () => {
+  const { fetch, sent } = fakeFetch([
+    {
+      body: {
+        elements: [
+          { role: "ADMINISTRATOR", organization: "urn:li:organization:101", state: "APPROVED" },
+          { role: "ANALYST", organization: "urn:li:organization:202", state: "APPROVED" },
+          { role: "CONTENT_ADMINISTRATOR", organizationTarget: "urn:li:organization:303" },
+        ],
+      },
+    },
+    {
+      body: {
+        localizedName: "Atelier Koffi",
+        vanityName: "atelier-koffi",
+        logoV2: { original: "urn:li:digitalmediaAsset:C4D0" },
+      },
+    },
+    { body: { downloadUrl: "https://media.test/logo.png" } },
+    { status: 403, body: { message: "ADMIN_ONLY" } },
+  ]);
+  const pages = await createLinkedIn({ ...app, fetch }).listPages("AT");
+  expect(sent[0]?.url).toBe(
+    "https://api.linkedin.com/rest/organizationAcls?q=roleAssignee&state=APPROVED&count=100",
+  );
+  expect(sent[1]?.url).toBe("https://api.linkedin.com/rest/organizations/101");
+  expect(sent[2]?.url).toBe("https://api.linkedin.com/rest/images/urn:li:image:C4D0");
+  expect(pages).toEqual([
+    {
+      network: "linkedin",
+      id: "urn:li:organization:101",
+      kind: "page",
+      name: "Atelier Koffi",
+      handle: "atelier-koffi",
+      avatarUrl: "https://media.test/logo.png",
+    },
+    // A role that posts without reading the Page's details keeps a name to recognise it by.
+    {
+      network: "linkedin",
+      id: "urn:li:organization:303",
+      kind: "page",
+      name: "Page 303",
+      handle: null,
+      avatarUrl: null,
+    },
+  ]);
+});
+
+test("a Page asks for its own scopes and always posts in public", async () => {
+  const url = new URL(
+    createLinkedIn(app).authorizationUrl({
+      redirectUri: "https://app.test/cb",
+      state: "abc",
+      scopes: LINKEDIN_PAGE_SCOPES,
+    }),
+  );
+  expect(url.searchParams.get("scope")).toBe(
+    "rw_organization_admin w_organization_social w_organization_social_feed",
+  );
+  const { fetch, sent } = fakeFetch([
+    { status: 201, headers: { "x-restli-id": "urn:li:share:9" } },
+  ]);
+  await createLinkedIn({ ...app, fetch }).publish({
+    accessToken: "AT",
+    accountId: "urn:li:organization:101",
+    post: { text: "Bonjour" },
+    visibility: "connections",
+  });
+  expect(JSON.parse(sent[0]?.body ?? "{}")).toMatchObject({
+    author: "urn:li:organization:101",
+    visibility: "PUBLIC",
+  });
 });

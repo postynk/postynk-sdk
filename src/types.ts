@@ -80,6 +80,10 @@ export type Limits = {
   imageTypes?: string[];
   /** True when a post cannot be text alone. */
   mediaRequired?: boolean;
+  /** True when a post is one video and nothing else (YouTube, TikTok). */
+  videoOnly?: boolean;
+  /** Longest video the network takes, in seconds, when it says so. */
+  videoMaxSeconds?: number;
 };
 
 export type PostIssue = {
@@ -90,6 +94,7 @@ export type PostIssue = {
     | "media_too_heavy"
     | "media_mixed"
     | "media_required"
+    | "video_required"
     | "image_type_unsupported"
     | "video_unsupported";
   limit?: number;
@@ -100,9 +105,14 @@ export function validatePost(limits: Limits, post: PostInput): PostIssue[] {
   const media = post.media ?? [];
   const length = [...post.text.trim()].length;
   const issues: PostIssue[] = [];
+  if (limits.videoOnly && (media.length !== 1 || media[0]?.type !== "video")) {
+    issues.push({ code: "video_required" });
+  }
   // A media can go alone; a post with neither text nor media cannot.
   if (length === 0 && media.length === 0) issues.push({ code: "text_empty" });
-  else if (limits.mediaRequired && media.length === 0) issues.push({ code: "media_required" });
+  else if (limits.mediaRequired && media.length === 0 && !limits.videoOnly) {
+    issues.push({ code: "media_required" });
+  }
   const textLimit = media.length > 0 ? limits.captionMaxLength : limits.textMaxLength;
   if (length > textLimit) issues.push({ code: "text_too_long", limit: textLimit });
   if (media.length > limits.mediaMaxCount) {
@@ -111,6 +121,8 @@ export function validatePost(limits: Limits, post: PostInput): PostIssue[] {
   for (const item of media) {
     if (item.type === "video" && limits.videoMaxBytes === 0) {
       issues.push({ code: "video_unsupported" });
+    } else if (item.type === "image" && limits.videoOnly) {
+      // Already reported as "video_required".
     } else if (
       item.type === "image" &&
       limits.imageTypes &&
