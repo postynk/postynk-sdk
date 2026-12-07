@@ -149,6 +149,19 @@ test("the Pages the member may post on become accounts, with their name and logo
     },
     { body: { downloadUrl: "https://media.test/logo.png" } },
     { status: 403, body: { message: "ADMIN_ONLY" } },
+    // No asset URN for this Page: the logo is asked from the unversioned API.
+    {
+      body: {
+        logoV2: {
+          "original~": {
+            elements: [
+              { identifiers: [{ identifier: "https://media.test/small.png" }] },
+              { identifiers: [{ identifier: "https://media.test/large.png" }] },
+            ],
+          },
+        },
+      },
+    },
   ]);
   const pages = await createLinkedIn({ ...app, fetch }).listPages("AT");
   expect(sent[0]?.url).toBe(
@@ -156,6 +169,9 @@ test("the Pages the member may post on become accounts, with their name and logo
   );
   expect(sent[1]?.url).toBe("https://api.linkedin.com/rest/organizations/101");
   expect(sent[2]?.url).toBe("https://api.linkedin.com/rest/images/urn:li:image:C4D0");
+  expect(sent[4]?.url).toBe(
+    "https://api.linkedin.com/v2/organizations/303?projection=(logoV2(original~:playableStreams))",
+  );
   expect(pages).toEqual([
     {
       network: "linkedin",
@@ -172,7 +188,7 @@ test("the Pages the member may post on become accounts, with their name and logo
       kind: "page",
       name: "Page 303",
       handle: null,
-      avatarUrl: null,
+      avatarUrl: "https://media.test/large.png",
     },
   ]);
 });

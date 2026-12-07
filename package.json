@@ -1,6 +1,6 @@
 {
   "name": "@postynk/sdk",
-  "version": "0.6.1",
+  "version": "0.6.2",
   "description": "Connect social accounts and publish posts, one network at a time: one contract, typed errors, each network written from its official documentation.",
   "license": "MIT",
   "type": "module",
