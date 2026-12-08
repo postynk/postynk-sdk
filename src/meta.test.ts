@@ -260,3 +260,82 @@ test("Meta's error codes become typed errors", async () => {
     expect(failure).toMatchObject({ code, network: "facebook" });
   }
 });
+
+test("Facebook: a link under a text, and one photo as a story", async () => {
+  const { fetch, sent } = fakeFetch([
+    { body: { id: "134_1" } },
+    { body: { id: "9" } },
+    { body: { success: true, post_id: "777" } },
+  ]);
+  const meta = createMeta({ ...app, fetch });
+  await meta.publishFacebook({
+    ...target,
+    post: { text: "Bonjour" },
+    link: " https://postynk.test/a ",
+  });
+  expect(Object.fromEntries(new URLSearchParams(sent[0]?.body))).toEqual({
+    access_token: "PAGE",
+    message: "Bonjour",
+    link: "https://postynk.test/a",
+  });
+  const story = await meta.publishFacebook({
+    ...target,
+    post: { text: "Ignoré", media: [jpeg] },
+    format: "story",
+  });
+  expect(sent[1]?.body).toBe("form:access_token,source,published");
+  expect(sent[2]?.url).toBe("https://graph.facebook.com/v27.0/134/photo_stories");
+  expect(sent[2]?.body).toBe("access_token=PAGE&photo_id=9");
+  expect(story).toEqual({ id: "777", url: null, warnings: [] });
+  await expect(
+    meta.publishFacebook({ ...target, post: { text: "", media: [jpeg, jpeg] }, format: "story" }),
+  ).rejects.toMatchObject({ code: "invalid_request" });
+});
+
+test("Instagram: collaborators on a post, and a story of one image without text", async () => {
+  const done = [
+    { body: { id: "C1" } },
+    { body: { status_code: "FINISHED" } },
+    { body: { id: "M1" } },
+    { body: { permalink: null } },
+  ];
+  const image = { ...jpeg, url: "https://files.test/a.jpg" };
+  const publish = (
+    fetch: typeof globalThis.fetch,
+    more: {
+      format?: "post" | "story";
+      collaborators?: string[];
+      madeWithAi?: boolean;
+      media?: (typeof image)[];
+    },
+  ) =>
+    createMeta({ ...app, fetch }).publishInstagram({
+      accessToken: "PAGE",
+      accountId: "1784",
+      post: { text: "Photo", media: more.media ?? [image] },
+      format: more.format,
+      collaborators: more.collaborators,
+      madeWithAi: more.madeWithAi,
+    });
+  const post = fakeFetch(done);
+  await publish(post.fetch, { collaborators: ["@atelier", " koffi "] });
+  expect(new URLSearchParams(post.sent[0]?.body).get("collaborators")).toBe('["atelier","koffi"]');
+
+  const story = fakeFetch(done);
+  await publish(story.fetch, { format: "story", collaborators: ["atelier"], madeWithAi: true });
+  expect(Object.fromEntries(new URLSearchParams(story.sent[0]?.body))).toEqual({
+    image_url: "https://files.test/a.jpg",
+    media_type: "STORIES",
+    is_ai_generated: "true",
+    access_token: "PAGE",
+  });
+
+  const none = fakeFetch([]);
+  await expect(
+    publish(none.fetch, { format: "story", media: [image, image] }),
+  ).rejects.toMatchObject({ code: "invalid_request" });
+  await expect(publish(none.fetch, { collaborators: ["a", "b", "c", "d"] })).rejects.toMatchObject({
+    code: "invalid_request",
+  });
+  expect(none.sent).toHaveLength(0);
+});
