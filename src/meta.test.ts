@@ -119,6 +119,7 @@ test("Facebook: text goes to the feed, one photo carries the text, several are a
 test("Instagram: a container, then its publication, then the link", async () => {
   const { fetch, sent } = fakeFetch([
     { body: { id: "C1" } },
+    { body: { status_code: "FINISHED" } },
     { body: { id: "M1" } },
     { body: { permalink: "https://www.instagram.com/p/abc/", id: "M1" } },
   ]);
@@ -137,15 +138,21 @@ test("Instagram: a container, then its publication, then the link", async () => 
     caption: "Photo",
     access_token: "PAGE",
   });
-  expect(sent[1]?.url).toBe("https://graph.facebook.com/v27.0/1784/media_publish");
-  expect(sent[1]?.body).toBe("creation_id=C1&access_token=PAGE");
+  expect(sent[1]?.url).toBe(
+    "https://graph.facebook.com/v27.0/C1?fields=status_code%2Cstatus&access_token=PAGE",
+  );
+  expect(sent[2]?.url).toBe("https://graph.facebook.com/v27.0/1784/media_publish");
+  expect(sent[2]?.body).toBe("creation_id=C1&access_token=PAGE");
 });
 
 test("Instagram: a carousel is one container per image, then one for the whole", async () => {
   const { fetch, sent } = fakeFetch([
     { body: { id: "C1" } },
+    { body: { status_code: "FINISHED" } },
     { body: { id: "C2" } },
+    { body: { status_code: "FINISHED" } },
     { body: { id: "C3" } },
+    { body: { status_code: "FINISHED" } },
     { body: { id: "M1" } },
     { status: 500, body: { error: { code: 2, message: "down" } } },
   ]);
@@ -156,7 +163,7 @@ test("Instagram: a carousel is one container per image, then one for the whole",
     post: { text: "Deux photos", media: [image, image] },
   });
   expect(new URLSearchParams(sent[0]?.body).get("is_carousel_item")).toBe("true");
-  expect(Object.fromEntries(new URLSearchParams(sent[2]?.body))).toEqual({
+  expect(Object.fromEntries(new URLSearchParams(sent[4]?.body))).toEqual({
     media_type: "CAROUSEL",
     children: "C1,C2",
     caption: "Deux photos",
@@ -164,6 +171,44 @@ test("Instagram: a carousel is one container per image, then one for the whole",
   });
   // The post is out even though its link could not be read.
   expect(published).toEqual({ id: "M1", url: null, warnings: [] });
+});
+
+test("Instagram: the container is published only once it is ready", async () => {
+  const photo = { text: "Photo", media: [{ ...jpeg, url: "https://files.test/a.jpg" }] };
+  const publish = (answers: Parameters<typeof fakeFetch>[0], pollTimeoutMs = 60_000) => {
+    const { fetch, sent } = fakeFetch(answers);
+    const meta = createMeta({ ...app, fetch, pollIntervalMs: 0, pollTimeoutMs });
+    const result = meta.publishInstagram({ accessToken: "PAGE", accountId: "1784", post: photo });
+    return { result, sent };
+  };
+
+  const slow = publish([
+    { body: { id: "C1" } },
+    { body: { status_code: "IN_PROGRESS" } },
+    { body: { status_code: "IN_PROGRESS" } },
+    { body: { status_code: "FINISHED" } },
+    { body: { id: "M1" } },
+    { body: { permalink: "https://www.instagram.com/p/abc/" } },
+  ]);
+  expect((await slow.result).id).toBe("M1");
+  expect(slow.sent[4]?.url).toContain("/media_publish");
+
+  // A media Instagram cannot use is a refusal, not something to try again.
+  const refused = publish([
+    { body: { id: "C1" } },
+    { body: { status_code: "ERROR", status: "Error: 2207009" } },
+  ]);
+  await expect(refused.result).rejects.toMatchObject({
+    code: "invalid_request",
+    retryable: false,
+    detail: "container ERROR: Error: 2207009",
+  });
+  expect(refused.sent).toHaveLength(2);
+
+  // Still preparing after the limit: nothing is published, and the caller may try later.
+  const late = publish([{ body: { id: "C1" } }, { body: { status_code: "IN_PROGRESS" } }], 0);
+  await expect(late.result).rejects.toMatchObject({ code: "unavailable", retryable: true });
+  expect(late.sent).toHaveLength(2);
 });
 
 test("Instagram refuses, before any call, what it cannot publish", async () => {
