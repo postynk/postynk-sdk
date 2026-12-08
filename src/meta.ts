@@ -243,20 +243,23 @@ export function createMeta(options: MetaOptions) {
     },
 
     /**
-     * Publishes on a Page: text alone, one photo with the text, or several photos (each is
-     * uploaded unpublished, then attached to one post).
+     * Publishes on a Page: text alone, one photo with the text, several photos (each is
+     * uploaded unpublished, then attached to one post), or one photo as a story.
      */
     async publishFacebook(input: {
       accessToken: string;
       accountId: string;
       post: PostInput;
+      /** A link shown as a preview card under a post without photo (`link`). */
+      link?: string;
+      /** A story holds one photo and no text (`photo_stories`). */
+      format?: "post" | "story";
     }): Promise<Published> {
       const issue = validatePost(FACEBOOK_LIMITS, input.post)[0];
       if (issue) throw new SdkError("facebook", "invalid_request", { detail: issue.code });
       const text = input.post.text.trim();
       const media = input.post.media ?? [];
       const page = `/${input.accountId}`;
-
       const upload = async (item: (typeof media)[number], published: boolean) => {
         const form = new FormData();
         form.set("access_token", input.accessToken);
@@ -269,12 +272,32 @@ export function createMeta(options: MetaOptions) {
 
       let id: string | null;
       const only = media[0];
+      if (input.format === "story") {
+        // page-stories-api: the photo is uploaded unpublished, then published as a story.
+        if (media.length !== 1 || !only || only.type !== "image") {
+          throw new SdkError("facebook", "invalid_request", { detail: "story_one_image" });
+        }
+        const photo = await upload(only, false);
+        const story = await post(
+          "facebook",
+          `${page}/photo_stories`,
+          new URLSearchParams({
+            access_token: input.accessToken,
+            photo_id: asString(photo.id) ?? "",
+          }),
+        );
+        id = asString(story.post_id);
+        if (!id) throw new SdkError("facebook", "unavailable", { detail: "story without id" });
+        return { id, url: null, warnings: [] };
+      }
       if (media.length === 1 && only) {
         const photo = await upload(only, true);
         id = asString(photo.post_id) ?? asString(photo.id);
       } else {
         const body = new URLSearchParams({ access_token: input.accessToken });
         if (text) body.set("message", text);
+        // A post shows its photos or a link preview, not both.
+        if (media.length === 0 && input.link?.trim()) body.set("link", input.link.trim());
         let index = 0;
         for (const item of media) {
           const photo = await upload(item, false);
@@ -288,13 +311,19 @@ export function createMeta(options: MetaOptions) {
     },
 
     /**
-     * Publishes on an Instagram professional account: one image, or a carousel. Instagram
-     * fetches each image itself, so every media needs a public `url` at that moment.
+     * Publishes on an Instagram professional account: one image, a carousel, or one image as
+     * a story. Instagram fetches each image itself, so every media needs a public `url` then.
      */
     async publishInstagram(input: {
       accessToken: string;
       accountId: string;
       post: PostInput;
+      /** A story holds one media and no text (`media_type=STORIES`). */
+      format?: "post" | "story";
+      /** Up to three accounts invited to co-sign the post (`collaborators`); not on a story. */
+      collaborators?: string[];
+      /** Shows Instagram's AI label on the post (`is_ai_generated`). */
+      madeWithAi?: boolean;
     }): Promise<Published> {
       const issue = validatePost(INSTAGRAM_LIMITS, input.post)[0];
       if (issue) throw new SdkError("instagram", "invalid_request", { detail: issue.code });
@@ -302,7 +331,24 @@ export function createMeta(options: MetaOptions) {
       if (media.some((item) => !item.url)) {
         throw new SdkError("instagram", "invalid_request", { detail: "media_url_required" });
       }
-      const text = input.post.text.trim();
+      const story = input.format === "story";
+      if (story && media.length !== 1) {
+        throw new SdkError("instagram", "invalid_request", { detail: "story_one_media" });
+      }
+      const text = story ? "" : input.post.text.trim();
+      const names = story
+        ? []
+        : (input.collaborators ?? []).map((name) => name.trim().replace(/^@/, "")).filter(Boolean);
+      if (names.length > 3) {
+        throw new SdkError("instagram", "invalid_request", { detail: "too_many_collaborators" });
+      }
+      const extras: Record<string, string> = {
+        ...(text ? { caption: text } : {}),
+        ...(names.length > 0 ? { collaborators: JSON.stringify(names) } : {}),
+        ...(story ? { media_type: "STORIES" } : {}),
+        // "Not available for carousel children": it goes on the post itself.
+        ...(input.madeWithAi ? { is_ai_generated: "true" } : {}),
+      };
       const user = `/${input.accountId}`;
       const container = async (parameters: Record<string, string>) => {
         const created = await post(
@@ -343,13 +389,14 @@ export function createMeta(options: MetaOptions) {
       };
       const image = (item: (typeof media)[number]) => ({
         image_url: item.url ?? "",
-        ...(item.alt?.trim() ? { alt_text: item.alt.trim().slice(0, 1000) } : {}),
+        // alt_text: "Reels and stories are not supported."
+        ...(item.alt?.trim() && !story ? { alt_text: item.alt.trim().slice(0, 1000) } : {}),
       });
 
       let creationId: string;
       const only = media[0];
       if (media.length === 1 && only) {
-        creationId = await container({ ...image(only), ...(text ? { caption: text } : {}) });
+        creationId = await container({ ...image(only), ...extras });
       } else {
         const children: string[] = [];
         for (const item of media) {
@@ -358,7 +405,7 @@ export function createMeta(options: MetaOptions) {
         creationId = await container({
           media_type: "CAROUSEL",
           children: children.join(","),
-          ...(text ? { caption: text } : {}),
+          ...extras,
         });
       }
       const published = await post(
