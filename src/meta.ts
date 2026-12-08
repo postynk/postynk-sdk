@@ -38,6 +38,9 @@ export const FACEBOOK_SCOPES = [
   "pages_manage_posts",
   // Commenting as the Page (the "first comment"): object/comments reference.
   "pages_manage_engagement",
+  // Pages held in a business portfolio are only listed to an app with this permission
+  // (business-management-apis reference); without it /me/accounts leaves them out.
+  "business_management",
 ] as const;
 /** Publishing on the Instagram account linked to a Page (content-publishing, "Permissions"). */
 export const INSTAGRAM_SCOPES = [
@@ -47,6 +50,9 @@ export const INSTAGRAM_SCOPES = [
   "instagram_content_publish",
   // Commenting on the account's own media (the "first comment"): ig-media/comments reference.
   "instagram_manage_comments",
+  // Pages held in a business portfolio are only listed to an app with this permission
+  // (business-management-apis reference); without it /me/accounts leaves them out.
+  "business_management",
 ] as const;
 
 export const FACEBOOK_LIMITS: Limits = {
