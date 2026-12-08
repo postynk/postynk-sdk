@@ -27,6 +27,12 @@ export type MetaOptions = ClientOptions & {
   /** Override the hosts (tests and local sandboxes only). */
   authBaseUrl?: string;
   apiBaseUrl?: string;
+  /**
+   * How often and how long an Instagram container is read until it is ready (defaults: every
+   * 2 seconds, 1 minute). The guide allows up to 5 minutes; an image is ready in seconds.
+   */
+  pollIntervalMs?: number;
+  pollTimeoutMs?: number;
 };
 
 export const META_VERSION = "v27.0";
@@ -306,7 +312,34 @@ export function createMeta(options: MetaOptions) {
         );
         const id = asString(created.id);
         if (!id) throw new SdkError("instagram", "unavailable", { detail: "container without id" });
+        await ready(id);
         return id;
+      };
+      /**
+       * Waits until Instagram has fetched and prepared a container (ig-container, `status_code`).
+       * Publishing one that is still "IN_PROGRESS" is refused with error 9007.
+       */
+      const ready = async (id: string) => {
+        const deadline = Date.now() + (options.pollTimeoutMs ?? 60_000);
+        for (;;) {
+          const state = await get("instagram", `/${id}`, {
+            fields: "status_code,status",
+            access_token: input.accessToken,
+          });
+          const code = asString(state.status_code);
+          if (code === "FINISHED" || code === "PUBLISHED") return;
+          // Instagram could not use the media (format, ratio, address it cannot read): trying
+          // again with the same media would fail the same way.
+          if (code === "ERROR" || code === "EXPIRED") {
+            throw new SdkError("instagram", "invalid_request", {
+              detail: `container ${code}: ${asString(state.status) ?? ""}`.trim(),
+            });
+          }
+          if (Date.now() >= deadline) {
+            throw new SdkError("instagram", "unavailable", { detail: "container not ready" });
+          }
+          await new Promise((resolve) => setTimeout(resolve, options.pollIntervalMs ?? 2000));
+        }
       };
       const image = (item: (typeof media)[number]) => ({
         image_url: item.url ?? "",
