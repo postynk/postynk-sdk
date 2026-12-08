@@ -25,7 +25,8 @@ test("the agreement address carries the app, the return address, the state and t
     redirect_uri: "https://app.test/retour",
     state: "abc",
     response_type: "code",
-    scope: "pages_show_list,pages_read_engagement,pages_manage_posts,pages_manage_engagement",
+    scope:
+      "pages_show_list,pages_read_engagement,pages_manage_posts,pages_manage_engagement,business_management",
   });
 });
 
