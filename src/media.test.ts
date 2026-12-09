@@ -55,18 +55,6 @@ test("LinkedIn: images are uploaded first, then referenced by the post", async (
   expect(album.isReshareDisabledByAuthor).toBe(true);
 });
 
-test("LinkedIn: a video is refused before any call (not written yet)", async () => {
-  const { fetch, sent } = fakeFetch([]);
-  await expect(
-    createLinkedIn({ ...app, fetch }).publish({
-      accessToken: "AT",
-      accountId: "urn:li:person:1",
-      post: { text: "Vidéo", media: [video] },
-    }),
-  ).rejects.toMatchObject({ code: "invalid_request", detail: "video_unsupported" });
-  expect(sent).toHaveLength(0);
-});
-
 test("LinkedIn: a first comment is posted under the post, as the member", async () => {
   const { fetch, sent } = fakeFetch([{ status: 201, body: { id: "c1" } }]);
   await createLinkedIn({ ...app, fetch }).comment({

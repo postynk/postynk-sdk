@@ -23,6 +23,7 @@ import {
   type Account,
   type ClientOptions,
   type Limits,
+  type MediaInput,
   type PostInput,
   type Published,
   type Tokens,
@@ -39,6 +40,12 @@ export type LinkedInOptions = ClientOptions & {
   /** Override the hosts (tests and local sandboxes only). */
   authBaseUrl?: string;
   apiBaseUrl?: string;
+  /**
+   * How often and how long a video is read until LinkedIn has processed it (defaults: every
+   * 3 seconds, 3 minutes).
+   */
+  pollIntervalMs?: number;
+  pollTimeoutMs?: number;
 };
 
 /** 202611 was the latest version on 2026-12-03 (sunset 2027-11-16). */
@@ -70,8 +77,10 @@ export const LINKEDIN_LIMITS: Limits = {
   mediaMaxCount: 20,
   // The Images API gives a pixel limit, not a weight; 10 MB keeps uploads reasonable.
   imageMaxBytes: 10 * 1024 * 1024,
-  // Videos need the multi-part Videos API: not written yet.
-  videoMaxBytes: 0,
+  // Videos API: "75 KB to 500 MB" for a video sent through the API.
+  videoMaxBytes: 500 * 1024 * 1024,
+  // A post holds images or one video, never both.
+  videoAlone: true,
 };
 
 /** Who sees a member's post. */
@@ -311,7 +320,7 @@ export function createLinkedIn(options: LinkedInOptions) {
 
     /**
      * Publishes a post on the member's profile, or on a Page when `accountId` is an
-     * organization URN: text, with one image or several. Images are
+     * organization URN: text, with one image, several, or one video. Files are
      * uploaded first; if the post is then refused, nothing is visible on LinkedIn.
      */
     async publish(input: {
@@ -325,8 +334,95 @@ export function createLinkedIn(options: LinkedInOptions) {
       const issue = validatePost(LINKEDIN_LIMITS, input.post)[0];
       if (issue) throw new SdkError("linkedin", "invalid_request", { detail: issue.code });
       const headers = jsonHeaders(input.accessToken);
+      /**
+       * Videos API: the upload is announced, each part is sent to its own address, then the
+       * parts are declared with the `etag` each upload answered. Returns the video's URN.
+       */
+      const uploadVideo = async (item: MediaInput): Promise<string> => {
+        const started = await send(
+          "linkedin",
+          options,
+          `${apiBase}/rest/videos?action=initializeUpload`,
+          {
+            method: "POST",
+            headers,
+            body: JSON.stringify({
+              initializeUploadRequest: {
+                owner: input.accountId,
+                fileSizeBytes: item.bytes.byteLength,
+                uploadCaptions: false,
+                uploadThumbnail: false,
+              },
+            }),
+          },
+        );
+        const value = asRecord(asRecord(started.body).value);
+        const urn = asString(value.video);
+        const parts = Array.isArray(value.uploadInstructions) ? value.uploadInstructions : [];
+        if (started.status !== 200 || !urn || parts.length === 0) fail(started);
+        const etags: string[] = [];
+        for (const instruction of parts) {
+          const part = asRecord(instruction);
+          const uploadUrl = asString(part.uploadUrl);
+          const from = typeof part.firstByte === "number" ? part.firstByte : 0;
+          const to = typeof part.lastByte === "number" ? part.lastByte : item.bytes.byteLength - 1;
+          if (!uploadUrl) fail(started);
+          const uploaded = await send(
+            "linkedin",
+            { ...options, timeoutMs: Math.max(options.timeoutMs ?? 0, 10 * 60_000) },
+            uploadUrl,
+            {
+              method: "PUT",
+              headers: { "content-type": "application/octet-stream" },
+              body: item.bytes.subarray(from, to + 1) as BodyInit,
+            },
+          );
+          const etag = uploaded.headers.get("etag");
+          if (uploaded.status >= 300 || !etag) fail(uploaded);
+          etags.push(etag.replaceAll('"', ""));
+        }
+        const finished = await send(
+          "linkedin",
+          options,
+          `${apiBase}/rest/videos?action=finalizeUpload`,
+          {
+            method: "POST",
+            headers,
+            body: JSON.stringify({
+              finalizeUploadRequest: {
+                video: urn,
+                uploadToken: asString(value.uploadToken) ?? "",
+                uploadedPartIds: etags,
+              },
+            }),
+          },
+        );
+        if (finished.status >= 300) fail(finished);
+        // The documentation does not say a post may carry a video still "PROCESSING": wait for
+        // "AVAILABLE". Past the limit the post is sent anyway rather than uploading it all again.
+        const deadline = Date.now() + (options.pollTimeoutMs ?? 180_000);
+        for (;;) {
+          const read = await send(
+            "linkedin",
+            options,
+            `${apiBase}/rest/videos/${encodeURIComponent(urn)}`,
+            { headers },
+          );
+          const status = asString(asRecord(read.body).status);
+          if (status === "AVAILABLE" || Date.now() >= deadline) break;
+          if (status === "PROCESSING_FAILED") {
+            throw new SdkError("linkedin", "invalid_request", {
+              detail: "video processing failed",
+            });
+          }
+          await new Promise((resolve) => setTimeout(resolve, options.pollIntervalMs ?? 3000));
+        }
+        return urn;
+      };
       const images: { id: string; altText?: string }[] = [];
-      for (const item of input.post.media ?? []) {
+      const first = input.post.media?.[0];
+      const video = first?.type === "video" ? await uploadVideo(first) : null;
+      for (const item of video ? [] : (input.post.media ?? [])) {
         const started = await send(
           "linkedin",
           options,
@@ -352,8 +448,9 @@ export function createLinkedIn(options: LinkedInOptions) {
         // "altText" is the image's accessibility text (Posts API, media and multiImage content).
         images.push({ id: image, ...(alt ? { altText: alt.slice(0, ALT_TEXT_MAX) } : {}) });
       }
-      const content =
-        images.length === 1
+      const content = video
+        ? { content: { media: { id: video } } }
+        : images.length === 1
           ? { content: { media: images[0] } }
           : images.length > 1
             ? { content: { multiImage: { images } } }
