@@ -339,3 +339,93 @@ test("Instagram: collaborators on a post, and a story of one image without text"
   });
   expect(none.sent).toHaveLength(0);
 });
+
+const mp4 = {
+  type: "video" as const,
+  bytes: new Uint8Array(8),
+  mime: "video/mp4",
+  name: "a.mp4",
+  url: "https://files.test/a.mp4",
+};
+
+test("Facebook: one video carries the text, and never next to photos", async () => {
+  const { fetch, sent } = fakeFetch([{ body: { id: "900" } }]);
+  const published = await createMeta({ ...app, fetch }).publishFacebook({
+    ...target,
+    post: { text: "Visite", media: [mp4] },
+  });
+  expect(sent[0]?.url).toBe("https://graph.facebook.com/v27.0/134/videos");
+  expect(sent[0]?.body).toBe("form:access_token,description,file_url");
+  expect(published).toEqual({
+    id: "900",
+    url: "https://www.facebook.com/134/videos/900",
+    warnings: [],
+  });
+  // Without a public address, the file itself is sent.
+  const direct = fakeFetch([{ body: { id: "901" } }]);
+  const { url: _url, ...local } = mp4;
+  await createMeta({ ...app, fetch: direct.fetch }).publishFacebook({
+    ...target,
+    post: { text: "", media: [local] },
+  });
+  expect(direct.sent[0]?.body).toBe("form:access_token,source");
+  await expect(
+    createMeta({ ...app, fetch: fakeFetch([]).fetch }).publishFacebook({
+      ...target,
+      post: { text: "x", media: [mp4, jpeg] },
+    }),
+  ).rejects.toMatchObject({ code: "invalid_request", detail: "media_mixed" });
+});
+
+test("Instagram: a video alone is a reel, in a carousel a video item, in a story a story", async () => {
+  const ready = { body: { status_code: "FINISHED" } };
+  const reel = fakeFetch([
+    { body: { id: "C1" } },
+    ready,
+    { body: { id: "M1" } },
+    { body: { permalink: "https://www.instagram.com/reel/x/" } },
+  ]);
+  const published = await createMeta({ ...app, fetch: reel.fetch }).publishInstagram({
+    ...target,
+    post: { text: "Visite", media: [{ ...mp4, alt: "ignored" }] },
+  });
+  const sentReel = new URLSearchParams(reel.sent[0]?.body);
+  expect(Object.fromEntries(sentReel)).toEqual({
+    video_url: "https://files.test/a.mp4",
+    media_type: "REELS",
+    share_to_feed: "true",
+    caption: "Visite",
+    access_token: "PAGE",
+  });
+  expect(published.url).toBe("https://www.instagram.com/reel/x/");
+
+  const image = { ...jpeg, url: "https://files.test/a.jpg" };
+  const carousel = fakeFetch([
+    { body: { id: "C1" } },
+    ready,
+    { body: { id: "C2" } },
+    ready,
+    { body: { id: "C3" } },
+    ready,
+    { body: { id: "M1" } },
+    { body: {} },
+  ]);
+  await createMeta({ ...app, fetch: carousel.fetch }).publishInstagram({
+    ...target,
+    post: { text: "", media: [mp4, image] },
+  });
+  expect(new URLSearchParams(carousel.sent[0]?.body).get("media_type")).toBe("VIDEO");
+  expect(new URLSearchParams(carousel.sent[0]?.body).get("is_carousel_item")).toBe("true");
+
+  const story = fakeFetch([{ body: { id: "C1" } }, ready, { body: { id: "M1" } }, { body: {} }]);
+  await createMeta({ ...app, fetch: story.fetch }).publishInstagram({
+    ...target,
+    post: { text: "ignored", media: [mp4] },
+    format: "story",
+  });
+  expect(Object.fromEntries(new URLSearchParams(story.sent[0]?.body))).toEqual({
+    video_url: "https://files.test/a.mp4",
+    media_type: "STORIES",
+    access_token: "PAGE",
+  });
+});

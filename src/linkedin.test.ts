@@ -216,3 +216,51 @@ test("a Page asks for its own scopes and always posts in public", async () => {
     visibility: "PUBLIC",
   });
 });
+
+test("a video is announced, sent part by part, declared, then attached to the post", async () => {
+  const { fetch, sent } = fakeFetch([
+    {
+      body: {
+        value: {
+          video: "urn:li:video:7",
+          uploadToken: "TOKEN",
+          uploadInstructions: [
+            { uploadUrl: "https://up.test/1", firstByte: 0, lastByte: 4 },
+            { uploadUrl: "https://up.test/2", firstByte: 5, lastByte: 7 },
+          ],
+        },
+      },
+    },
+    { headers: { etag: '"e1"' } },
+    { headers: { etag: '"e2"' } },
+    {},
+    { body: { status: "PROCESSING" } },
+    { body: { status: "AVAILABLE" } },
+    { status: 201, headers: { "x-restli-id": "urn:li:ugcPost:9" } },
+  ]);
+  const video = { type: "video" as const, bytes: new Uint8Array(8), mime: "video/mp4", name: "a" };
+  await createLinkedIn({ ...app, fetch, pollIntervalMs: 0 }).publish({
+    accessToken: "AT",
+    accountId: "urn:li:person:1",
+    post: { text: "Visite", media: [video] },
+  });
+  expect(sent[0]?.url).toBe("https://api.linkedin.com/rest/videos?action=initializeUpload");
+  expect(JSON.parse(sent[0]?.body ?? "{}").initializeUploadRequest.fileSizeBytes).toBe(8);
+  expect(sent.slice(1, 3).map((call) => call.body)).toEqual(["bytes:5", "bytes:3"]);
+  expect(JSON.parse(sent[3]?.body ?? "{}").finalizeUploadRequest).toEqual({
+    video: "urn:li:video:7",
+    uploadToken: "TOKEN",
+    uploadedPartIds: ["e1", "e2"],
+  });
+  expect(sent[4]?.url).toBe("https://api.linkedin.com/rest/videos/urn%3Ali%3Avideo%3A7");
+  expect(JSON.parse(sent[6]?.body ?? "{}").content).toEqual({ media: { id: "urn:li:video:7" } });
+  // A video does not share a post with images.
+  const image = { ...video, type: "image" as const, mime: "image/jpeg" };
+  await expect(
+    createLinkedIn({ ...app, fetch: fakeFetch([]).fetch }).publish({
+      accessToken: "AT",
+      accountId: "urn:li:person:1",
+      post: { text: "x", media: [video, image] },
+    }),
+  ).rejects.toMatchObject({ detail: "media_mixed" });
+});

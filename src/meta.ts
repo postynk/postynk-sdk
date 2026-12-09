@@ -2,7 +2,7 @@
  * Facebook Pages and Instagram professional accounts, both reached through Facebook Login
  * (Graph API, graph.facebook.com). Written from Meta's documentation, version v27.0:
  * - facebook-login/guides/advanced/manual-flow and …/access-tokens/get-long-lived
- * - pages-api/posts, graph-api/reference/page/photos
+ * - pages-api/posts, graph-api/reference/page/photos, graph-api/reference/page/videos
  * - instagram-platform/instagram-api-with-facebook-login/get-started
  * - instagram-platform/content-publishing, …/reference/ig-user/media and …/media_publish
  * - graph-api/guides/error-handling, instagram-platform/…/reference/error-codes
@@ -29,7 +29,7 @@ export type MetaOptions = ClientOptions & {
   apiBaseUrl?: string;
   /**
    * How often and how long an Instagram container is read until it is ready (defaults: every
-   * 2 seconds, 1 minute). The guide allows up to 5 minutes; an image is ready in seconds.
+   * 2 seconds, 1 minute for images and 5 minutes, the guide's own limit, when it holds a video).
    */
   pollIntervalMs?: number;
   pollTimeoutMs?: number;
@@ -70,8 +70,10 @@ export const FACEBOOK_LIMITS: Limits = {
   // Photos reference: "4 MB" maximum.
   imageMaxBytes: 4 * 1024 * 1024,
   imageTypes: ["image/jpeg", "image/png", "image/gif", "image/bmp", "image/tiff"],
-  // Videos go through another host and an upload session: not written yet.
-  videoMaxBytes: 0,
+  // One request, without an upload session: enough for the files Postynk accepts.
+  videoMaxBytes: 1024 * 1024 * 1024,
+  // A Page video is a post of its own: it cannot be attached next to photos.
+  videoAlone: true,
 };
 
 export const INSTAGRAM_LIMITS: Limits = {
@@ -83,8 +85,8 @@ export const INSTAGRAM_LIMITS: Limits = {
   // "8 MB maximum", "JPEG is the only image format supported".
   imageMaxBytes: 8 * 1024 * 1024,
   imageTypes: ["image/jpeg"],
-  // Reels are fetched and processed by Instagram over several minutes: not written yet.
-  videoMaxBytes: 0,
+  // Reels: "300MB maximum" in the reel specifications of ig-user/media.
+  videoMaxBytes: 300 * 1024 * 1024,
   // Instagram has no text-only post.
   mediaRequired: true,
 };
@@ -99,6 +101,8 @@ export function createMeta(options: MetaOptions) {
   const version = options.version ?? META_VERSION;
   const authBase = options.authBaseUrl ?? "https://www.facebook.com";
   const api = `${options.apiBaseUrl ?? "https://graph.facebook.com"}/${version}`;
+  /** A video is sent or fetched, then processed: far longer than an ordinary call. */
+  const VIDEO_TIMEOUT_MS = 30 * 60_000;
 
   /** Turns Meta's error object into a typed error ("Handling errors", and Instagram's table). */
   function fail(network: NetworkId, response: HttpResponse): never {
@@ -244,7 +248,8 @@ export function createMeta(options: MetaOptions) {
 
     /**
      * Publishes on a Page: text alone, one photo with the text, several photos (each is
-     * uploaded unpublished, then attached to one post), or one photo as a story.
+     * uploaded unpublished, then attached to one post), one video with the text, or one photo
+     * as a story.
      */
     async publishFacebook(input: {
       accessToken: string;
@@ -290,6 +295,29 @@ export function createMeta(options: MetaOptions) {
         if (!id) throw new SdkError("facebook", "unavailable", { detail: "story without id" });
         return { id, url: null, warnings: [] };
       }
+      if (only?.type === "video") {
+        // page/videos: Facebook fetches `file_url` itself, or takes the file as `source`. The
+        // video-api overview says the graph-video host is deprecated: this one takes the call.
+        const form = new FormData();
+        form.set("access_token", input.accessToken);
+        if (text) form.set("description", text);
+        if (only.url) form.set("file_url", only.url);
+        else form.set("source", new File([only.bytes as BlobPart], only.name, { type: only.mime }));
+        const response = await send(
+          "facebook",
+          { ...options, timeoutMs: Math.max(options.timeoutMs ?? 0, VIDEO_TIMEOUT_MS) },
+          `${api}${page}/videos`,
+          { method: "POST", body: form },
+        );
+        if (response.status !== 200) fail("facebook", response);
+        id = asString(asRecord(response.body).id);
+        if (!id) throw new SdkError("facebook", "unavailable", { detail: "video without id" });
+        return {
+          id,
+          url: `https://www.facebook.com/${input.accountId}/videos/${id}`,
+          warnings: [],
+        };
+      }
       if (media.length === 1 && only) {
         const photo = await upload(only, true);
         id = asString(photo.post_id) ?? asString(photo.id);
@@ -311,8 +339,9 @@ export function createMeta(options: MetaOptions) {
     },
 
     /**
-     * Publishes on an Instagram professional account: one image, a carousel, or one image as
-     * a story. Instagram fetches each image itself, so every media needs a public `url` then.
+     * Publishes on an Instagram professional account: one image, one video (a reel), a
+     * carousel of images and videos, or one image or video as a story. Instagram fetches each
+     * file itself, so every media needs a public `url`.
      */
     async publishInstagram(input: {
       accessToken: string;
@@ -366,7 +395,7 @@ export function createMeta(options: MetaOptions) {
        * Publishing one that is still "IN_PROGRESS" is refused with error 9007.
        */
       const ready = async (id: string) => {
-        const deadline = Date.now() + (options.pollTimeoutMs ?? 60_000);
+        const deadline = Date.now() + (options.pollTimeoutMs ?? (hasVideo ? 300_000 : 60_000));
         for (;;) {
           const state = await get("instagram", `/${id}`, {
             fields: "status_code,status",
@@ -387,20 +416,33 @@ export function createMeta(options: MetaOptions) {
           await new Promise((resolve) => setTimeout(resolve, options.pollIntervalMs ?? 2000));
         }
       };
-      const image = (item: (typeof media)[number]) => ({
-        image_url: item.url ?? "",
-        // alt_text: "Reels and stories are not supported."
-        ...(item.alt?.trim() && !story ? { alt_text: item.alt.trim().slice(0, 1000) } : {}),
-      });
+      const hasVideo = media.some((item) => item.type === "video");
+      /** One file of the post: `alone` when it is the post itself, not a carousel item. */
+      const file = (item: (typeof media)[number], alone: boolean): Record<string, string> =>
+        item.type === "video"
+          ? {
+              video_url: item.url ?? "",
+              // A video alone is a reel, shown in the feed too; a story keeps `STORIES`.
+              ...(story
+                ? {}
+                : alone
+                  ? { media_type: "REELS", share_to_feed: "true" }
+                  : { media_type: "VIDEO" }),
+            }
+          : {
+              image_url: item.url ?? "",
+              // alt_text: "Reels and stories are not supported."
+              ...(item.alt?.trim() && !story ? { alt_text: item.alt.trim().slice(0, 1000) } : {}),
+            };
 
       let creationId: string;
       const only = media[0];
       if (media.length === 1 && only) {
-        creationId = await container({ ...image(only), ...extras });
+        creationId = await container({ ...file(only, true), ...extras });
       } else {
         const children: string[] = [];
         for (const item of media) {
-          children.push(await container({ ...image(item), is_carousel_item: "true" }));
+          children.push(await container({ ...file(item, false), is_carousel_item: "true" }));
         }
         creationId = await container({
           media_type: "CAROUSEL",

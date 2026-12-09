@@ -84,6 +84,8 @@ export type Limits = {
   videoOnly?: boolean;
   /** Longest video the network takes, in seconds, when it says so. */
   videoMaxSeconds?: number;
+  /** True when a video cannot share a post with other media (Facebook, LinkedIn). */
+  videoAlone?: boolean;
 };
 
 export type PostIssue = {
@@ -117,6 +119,9 @@ export function validatePost(limits: Limits, post: PostInput): PostIssue[] {
   if (length > textLimit) issues.push({ code: "text_too_long", limit: textLimit });
   if (media.length > limits.mediaMaxCount) {
     issues.push({ code: "media_too_many", limit: limits.mediaMaxCount });
+  }
+  if (limits.videoAlone && media.length > 1 && media.some((item) => item.type === "video")) {
+    issues.push({ code: "media_mixed" });
   }
   for (const item of media) {
     if (item.type === "video" && limits.videoMaxBytes === 0) {
