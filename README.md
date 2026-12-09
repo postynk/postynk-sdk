@@ -8,7 +8,7 @@ contract: the same account shape, the same limits, the same typed errors.
 | --------- | --------------------------------------- | -------------------------------------- | --------------------------------------------------------------- |
 | LinkedIn  | A member profile, or company Pages      | Text, images, one video, first comment | Pages need the vetted Community Management API product          |
 | Telegram  | A channel or a group, through a bot     | Text, photos, videos, albums           | Public chats by `@name`, any chat by numeric id                 |
-| Facebook  | Pages, through Facebook Login           | Text, images, one video, first comment | Video stories are not written yet                               |
+| Facebook  | Pages, through Facebook Login           | Text, images, one video, first comment | Stories hold one photo or one video                             |
 | Instagram | Professional accounts linked to a Page  | Images, reels, carousels, stories      | Every file needs a public address Instagram can fetch           |
 | YouTube   | The person's own channel (Google OAuth) | One video, title and privacy           | Refresh tokens last 7 days while the Google app is in "Testing" |
 | TikTok    | A creator profile (Login Kit, OAuth v2) | One video, direct post                 | Private accounts and "only me" until TikTok has audited the app |

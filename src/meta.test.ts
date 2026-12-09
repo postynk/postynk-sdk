@@ -429,3 +429,45 @@ test("Instagram: a video alone is a reel, in a carousel a video item, in a story
     access_token: "PAGE",
   });
 });
+
+test("Facebook: a video story is opened, fetched by Facebook, then published", async () => {
+  const { fetch, sent } = fakeFetch([
+    { body: { video_id: "77", upload_url: "https://rupload.test/77" } },
+    { body: { success: true } },
+    { body: { success: true, post_id: "555" } },
+  ]);
+  const published = await createMeta({ ...app, fetch }).publishFacebook({
+    ...target,
+    post: { text: "ignored", media: [mp4] },
+    format: "story",
+  });
+  expect(new URLSearchParams(sent[0]?.body).get("upload_phase")).toBe("start");
+  expect(sent[1]?.url).toBe("https://rupload.test/77");
+  expect(sent[1]?.headers.get("authorization")).toBe("OAuth PAGE");
+  expect(sent[1]?.headers.get("file_url")).toBe("https://files.test/a.mp4");
+  expect(Object.fromEntries(new URLSearchParams(sent[2]?.body))).toEqual({
+    access_token: "PAGE",
+    video_id: "77",
+    upload_phase: "finish",
+  });
+  expect(published).toEqual({ id: "555", url: null, warnings: [] });
+});
+
+test("Instagram: a reel can name its sound, a photo cannot", async () => {
+  const ready = { body: { status_code: "FINISHED" } };
+  const answers = () => [{ body: { id: "C1" } }, ready, { body: { id: "M1" } }, { body: {} }];
+  const reel = fakeFetch(answers());
+  await createMeta({ ...app, fetch: reel.fetch }).publishInstagram({
+    ...target,
+    post: { text: "", media: [mp4] },
+    audioName: " Atelier ",
+  });
+  expect(new URLSearchParams(reel.sent[0]?.body).get("audio_name")).toBe("Atelier");
+  const photo = fakeFetch(answers());
+  await createMeta({ ...app, fetch: photo.fetch }).publishInstagram({
+    ...target,
+    post: { text: "x", media: [{ ...jpeg, url: "https://files.test/a.jpg" }] },
+    audioName: "Atelier",
+  });
+  expect(new URLSearchParams(photo.sent[0]?.body).has("audio_name")).toBe(false);
+});

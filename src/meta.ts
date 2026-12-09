@@ -257,7 +257,7 @@ export function createMeta(options: MetaOptions) {
       post: PostInput;
       /** A link shown as a preview card under a post without photo (`link`). */
       link?: string;
-      /** A story holds one photo and no text (`photo_stories`). */
+      /** A story holds one photo or one video, and no text (`photo_stories`, `video_stories`). */
       format?: "post" | "story";
     }): Promise<Published> {
       const issue = validatePost(FACEBOOK_LIMITS, input.post)[0];
@@ -278,10 +278,48 @@ export function createMeta(options: MetaOptions) {
       let id: string | null;
       const only = media[0];
       if (input.format === "story") {
-        // page-stories-api: the photo is uploaded unpublished, then published as a story.
-        if (media.length !== 1 || !only || only.type !== "image") {
-          throw new SdkError("facebook", "invalid_request", { detail: "story_one_image" });
+        if (media.length !== 1 || !only) {
+          throw new SdkError("facebook", "invalid_request", { detail: "story_one_media" });
         }
+        if (only.type === "video") {
+          // page-stories-api: the upload is opened, the file is sent (or its address given for
+          // Facebook to fetch), then the story is published.
+          const access = { access_token: input.accessToken };
+          const started = await post(
+            "facebook",
+            `${page}/video_stories`,
+            new URLSearchParams({ ...access, upload_phase: "start" }),
+          );
+          const videoId = asString(started.video_id);
+          const uploadUrl = asString(started.upload_url);
+          if (!videoId || !uploadUrl) {
+            throw new SdkError("facebook", "unavailable", { detail: "story upload not opened" });
+          }
+          const uploaded = await send(
+            "facebook",
+            { ...options, timeoutMs: Math.max(options.timeoutMs ?? 0, VIDEO_TIMEOUT_MS) },
+            uploadUrl,
+            {
+              method: "POST",
+              headers: {
+                authorization: `OAuth ${input.accessToken}`,
+                ...(only.url
+                  ? { file_url: only.url }
+                  : { offset: "0", file_size: String(only.bytes.byteLength) }),
+              },
+              ...(only.url ? {} : { body: only.bytes as BodyInit }),
+            },
+          );
+          if (uploaded.status !== 200) fail("facebook", uploaded);
+          const finished = await post(
+            "facebook",
+            `${page}/video_stories`,
+            new URLSearchParams({ ...access, video_id: videoId, upload_phase: "finish" }),
+          );
+          id = asString(finished.post_id) ?? videoId;
+          return { id, url: null, warnings: [] };
+        }
+        // The photo is uploaded unpublished, then published as a story.
         const photo = await upload(only, false);
         const story = await post(
           "facebook",
@@ -353,6 +391,8 @@ export function createMeta(options: MetaOptions) {
       collaborators?: string[];
       /** Shows Instagram's AI label on the post (`is_ai_generated`). */
       madeWithAi?: boolean;
+      /** The name shown for a reel's own sound (`audio_name`); ignored for anything else. */
+      audioName?: string;
     }): Promise<Published> {
       const issue = validatePost(INSTAGRAM_LIMITS, input.post)[0];
       if (issue) throw new SdkError("instagram", "invalid_request", { detail: issue.code });
@@ -438,7 +478,12 @@ export function createMeta(options: MetaOptions) {
       let creationId: string;
       const only = media[0];
       if (media.length === 1 && only) {
-        creationId = await container({ ...file(only, true), ...extras });
+        const audio = only.type === "video" && !story ? input.audioName?.trim() : "";
+        creationId = await container({
+          ...file(only, true),
+          ...extras,
+          ...(audio ? { audio_name: audio } : {}),
+        });
       } else {
         const children: string[] = [];
         for (const item of media) {
