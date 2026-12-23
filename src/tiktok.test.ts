@@ -124,6 +124,7 @@ test("a video is announced, uploaded, then followed until TikTok has published i
       disable_stitch: true,
       brand_content_toggle: false,
       brand_organic_toggle: true,
+      is_aigc: false,
     },
     source_info: {
       source: "FILE_UPLOAD",
@@ -140,6 +141,32 @@ test("a video is announced, uploaded, then followed until TikTok has published i
     url: "https://www.tiktok.com/@awa.diallo/video/7301",
     warnings: [],
   });
+});
+
+test("the AI label and the cover are sent as chosen, and never assumed", async () => {
+  const postInfo = async (chosen: { madeWithAi?: boolean; coverTimestampMs?: number }) => {
+    const { fetch, sent } = fakeFetch([
+      { body: { data: { publish_id: "v_pub~4", upload_url: "https://up.test/4" }, error: ok } },
+      { status: 201 },
+      { body: { data: { status: "PUBLISH_COMPLETE" }, error: ok } },
+    ]);
+    await createTikTok({ ...app, fetch }).publish({
+      accessToken: "AT",
+      accountId: "open-1",
+      privacyLevel: "SELF_ONLY",
+      post: { text: "", media: [video(1024)] },
+      ...chosen,
+    });
+    return JSON.parse(sent[0]?.body ?? "{}").post_info;
+  };
+  expect(await postInfo({ madeWithAi: true, coverTimestampMs: 1500 })).toMatchObject({
+    is_aigc: true,
+    video_cover_timestamp_ms: 1500,
+  });
+  expect(await postInfo({ coverTimestampMs: 0 })).toMatchObject({ video_cover_timestamp_ms: 0 });
+  const nothing = await postInfo({});
+  expect(nothing.is_aigc).toBe(false);
+  expect(nothing).not.toHaveProperty("video_cover_timestamp_ms");
 });
 
 test("a video still being processed after the wait is out, with a warning", async () => {

@@ -1,6 +1,6 @@
 /*
- * TikTok, written from the official documentation read on 2026-12-07
- * (https://developers.tiktok.com/doc and /docs/en):
+ * TikTok, written from the official documentation read on 2026-12-07, the direct post and the
+ * sharing guidelines again on 2026-12-23 (https://developers.tiktok.com/doc and /docs/en):
  * - login-kit-web, oauth-user-access-token-management, oauth-error-handling (OAuth v2);
  * - tiktok-api-v2-get-user-info, tiktok-api-scopes;
  * - content-posting-api-reference-query-creator-info, …-direct-post, …-get-video-status;
@@ -269,6 +269,13 @@ export function createTikTok(options: TikTokOptions) {
       ownBrand?: boolean;
       /** The video is a paid partnership for someone else ("Branded content"). */
       brandedContent?: boolean;
+      /** Labels the video "Creator labeled as AI-generated" (`is_aigc`). */
+      madeWithAi?: boolean;
+      /**
+       * The frame of the video used as its cover, in whole milliseconds from the start. TikTok
+       * takes the first frame when it is absent or invalid.
+       */
+      coverTimestampMs?: number;
     }): Promise<Published> {
       const issue = validatePost(TIKTOK_LIMITS, input.post)[0];
       if (issue) throw new SdkError("tiktok", "invalid_request", { detail: issue.code });
@@ -291,6 +298,9 @@ export function createTikTok(options: TikTokOptions) {
             disable_stitch: input.allowStitch !== true,
             brand_content_toggle: input.brandedContent === true,
             brand_organic_toggle: input.ownBrand === true,
+            is_aigc: input.madeWithAi === true,
+            // Undefined is left out of the JSON: nothing is sent when nothing was chosen.
+            video_cover_timestamp_ms: input.coverTimestampMs,
           },
           source_info: {
             source: "FILE_UPLOAD",
