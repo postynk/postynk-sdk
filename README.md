@@ -13,6 +13,10 @@ contract: the same account shape, the same limits, the same typed errors.
 | YouTube   | The person's own channel (Google OAuth) | One video, title and privacy           | Refresh tokens last 7 days while the Google app is in "Testing" |
 | TikTok    | A creator profile (Login Kit, OAuth v2) | One video, direct post                 | Private accounts and "only me" until TikTok has audited the app |
 
+A video kept on your server goes to TikTok by its `url`, as TikTok asks: TikTok fetches it there, so
+the domain must be verified in TikTok's portal and the address must not redirect. A video without a
+`url` is uploaded.
+
 ## Use
 
 ```ts
@@ -32,8 +36,8 @@ await telegram.publish({ accountId: channel.id, handle: channel.handle, post: { 
 
 Every failure is an `SdkError` with a `code` the app can act on (`auth_expired`,
 `permission_denied`, `not_found`, `invalid_request`, `rate_limited`, `unavailable`,
-`configuration`), `retryable`, and `retryAfterSeconds` when the network says how long to wait.
-`detail` holds the network's own message, for logs only.
+`configuration`, `interrupted`), `retryable`, and `retryAfterSeconds` when the network says how long
+to wait. `detail` holds the network's own message, for logs only.
 
 Tokens and bot tokens are secrets: store them encrypted, never send them to a browser. The SDK
 keeps nothing and logs nothing.

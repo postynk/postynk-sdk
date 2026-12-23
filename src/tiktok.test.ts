@@ -143,6 +143,92 @@ test("a video is announced, uploaded, then followed until TikTok has published i
   });
 });
 
+/** A video kept on a server: TikTok fetches it, nothing is loaded here. */
+const hosted = { ...video(0), url: "https://app.test/v/1?expires=2&signature=s" };
+const pulled = {
+  accessToken: "AT",
+  accountId: "open-1",
+  privacyLevel: "SELF_ONLY",
+  post: { text: "", media: [hosted] },
+};
+const status = (value: string, more = {}) => ({
+  body: { data: { status: value, ...more }, error: ok },
+});
+const taken = { body: { data: { publish_id: "v_pub_url~1" }, error: ok } };
+
+test("a video that has an address is fetched by TikTok, never uploaded", async () => {
+  const { fetch, sent } = fakeFetch([
+    taken,
+    status("PROCESSING_DOWNLOAD"),
+    status("PUBLISH_COMPLETE"),
+  ]);
+  const published = await createTikTok({ ...app, fetch }).publish(pulled);
+  expect(JSON.parse(sent[0]?.body ?? "{}").source_info).toEqual({
+    source: "PULL_FROM_URL",
+    video_url: "https://app.test/v/1?expires=2&signature=s",
+  });
+  expect(sent.map((call) => call.method)).toEqual(["POST", "POST", "POST"]);
+  expect(published).toEqual({ id: "v_pub_url~1", url: null, warnings: [] });
+});
+
+test("a file TikTok cannot fetch is cancelled, and only then may the post go again", async () => {
+  const stuck = async (...after: object[]) => {
+    const { fetch, sent } = fakeFetch([
+      taken,
+      status("PROCESSING_DOWNLOAD"),
+      { body: { error: ok } },
+      ...after,
+    ]);
+    const result = await createTikTok({ ...app, fetch, pollTimeoutMs: 0 })
+      .publish(pulled)
+      .catch((error: unknown) => error);
+    expect(sent[2]?.url).toEndWith("/v2/post/publish/cancel/");
+    expect(JSON.parse(sent[2]?.body ?? "{}")).toEqual({ publish_id: "v_pub_url~1" });
+    return result;
+  };
+  expect(await stuck(status("FAILED", { fail_reason: "publish_cancelled" }))).toMatchObject({
+    code: "unavailable",
+    retryable: true,
+  });
+  // TikTok gives up by itself: nothing is out either.
+  const { fetch } = fakeFetch([taken, status("FAILED", { fail_reason: "video_pull_failed" })]);
+  await expect(createTikTok({ ...app, fetch }).publish(pulled)).rejects.toMatchObject({
+    code: "unavailable",
+  });
+  // Too late to cancel: the post is out.
+  expect(await stuck(status("PUBLISH_COMPLETE"))).toMatchObject({ warnings: [] });
+  // Neither cancelled nor published: nobody knows. Never called a success, never sent twice.
+  for (const last of [status("PROCESSING_DOWNLOAD"), { status: 500, body: {} }]) {
+    expect(await stuck(last)).toMatchObject({ code: "interrupted", retryable: false });
+  }
+});
+
+test("once TikTok has the post, a status that cannot be read never makes it go again", async () => {
+  const { fetch } = fakeFetch([
+    taken,
+    { status: 500, body: { error: { code: "internal_error", message: "m" } } },
+    { status: 429, body: { error: { code: "rate_limit_exceeded", message: "m" } } },
+    status("PUBLISH_COMPLETE"),
+  ]);
+  expect(await createTikTok({ ...app, fetch }).publish(pulled)).toMatchObject({ warnings: [] });
+});
+
+test("no answer in time to a video TikTok fetches: nobody knows, so it is not tried again", async () => {
+  const silent = ((_url: unknown, init: RequestInit) =>
+    new Promise((_resolve, reject) => {
+      init.signal?.addEventListener("abort", () => reject(init.signal?.reason));
+    })) as unknown as typeof fetch;
+  const client = createTikTok({ ...app, fetch: silent, timeoutMs: 1 });
+  await expect(client.publish(pulled)).rejects.toMatchObject({
+    code: "interrupted",
+    retryable: false,
+  });
+  // An upload that has not started posts nothing: it may go again.
+  await expect(
+    client.publish({ ...pulled, post: { text: "", media: [video(8)] } }),
+  ).rejects.toMatchObject({ code: "unavailable", retryable: true });
+});
+
 test("the AI label and the cover are sent as chosen, and never assumed", async () => {
   const postInfo = async (chosen: { madeWithAi?: boolean; coverTimestampMs?: number }) => {
     const { fetch, sent } = fakeFetch([
