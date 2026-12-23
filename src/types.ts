@@ -32,17 +32,19 @@ export type Tokens = {
   scopes: string[];
 };
 
-/** A file attached to a post, already loaded in memory. */
+/** A file attached to a post: its content, or the address where the network fetches it. */
 export type MediaInput = {
   type: "image" | "video";
+  /** May be empty when the network fetches the file at `url`. */
   bytes: Uint8Array;
   /** "image/jpeg", "video/mp4"… */
   mime: string;
   /** File name shown by some networks ("atelier.jpg"). */
   name: string;
   /**
-   * A public address where the network can fetch the file itself. Needed by the networks that
-   * do not accept uploads (Instagram); the others ignore it.
+   * A public address where the network can fetch the file itself, without any redirect.
+   * Instagram needs one for every file; Facebook and TikTok use it for a video, instead of an
+   * upload; the others ignore it. TikTok also wants its domain verified in the app's portal.
    */
   url?: string;
   /** What the image shows, for people who cannot see it. Sent where the network has a field for it. */

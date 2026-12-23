@@ -1,10 +1,12 @@
 /*
- * TikTok, written from the official documentation read on 2026-12-07, the direct post and the
- * sharing guidelines again on 2026-12-23 (https://developers.tiktok.com/doc and /docs/en):
+ * TikTok, written from the official documentation read on 2026-12-07, the direct post, the media
+ * transfer and the sharing guidelines again on 2026-12-23 (https://developers.tiktok.com/doc and
+ * /docs/en):
  * - login-kit-web, oauth-user-access-token-management, oauth-error-handling (OAuth v2);
  * - tiktok-api-v2-get-user-info, tiktok-api-scopes;
  * - content-posting-api-reference-query-creator-info, …-direct-post, …-get-video-status;
- * - content-posting-api-media-transfer-guide (FILE_UPLOAD in chunks);
+ * - content-posting-api-media-transfer-guide (PULL_FROM_URL, or FILE_UPLOAD in chunks),
+ *   …-reference-cancel-url-pull;
  * - content-sharing-guidelines (what an app must show before posting), tiktok-api-v2-error-handling.
  * Scope today: one video posted directly on a creator's profile. Photos and drafts sent to the
  * creator's inbox are not written. Until TikTok has audited the app, it only posts on private
@@ -92,6 +94,9 @@ const CODES: Record<string, SdkErrorCode> = {
   spam_risk_too_many_posts: "rate_limited",
   reached_active_user_cap: "rate_limited",
   url_ownership_unverified: "configuration",
+  // The file could not be fetched, or the fetching was cancelled: nothing is posted.
+  video_pull_failed: "unavailable",
+  publish_cancelled: "unavailable",
   internal_error: "unavailable",
   internal: "unavailable",
 };
@@ -251,8 +256,11 @@ export function createTikTok(options: TikTokOptions) {
 
     /**
      * Posts one video on the creator's profile, then waits for TikTok to process it. The text
-     * is the caption. When TikTok is still processing after the wait, the post is returned
-     * with the warning "processing": it is out of our hands, never a reason to post again.
+     * is the caption. A video that has a `url` is fetched there by TikTok, as its guidelines ask
+     * for a file kept on a server; the others are uploaded (a file on the person's device).
+     * When TikTok is still processing an uploaded video after the wait, the post is returned with
+     * the warning "processing": it is out of our hands, never a reason to post again. A video it
+     * was to fetch is cancelled instead, and the error says whether the post may go again.
      */
     async publish(input: {
       accessToken: string;
@@ -288,37 +296,46 @@ export function createTikTok(options: TikTokOptions) {
       const size = video.bytes.byteLength;
       const { chunkSize, count } = tiktokChunks(size);
 
-      const started = dataOf(
-        await call(input.accessToken, "/v2/post/publish/video/init/", {
-          post_info: {
-            title: input.post.text.trim(),
-            privacy_level: input.privacyLevel,
-            disable_comment: input.allowComment !== true,
-            disable_duet: input.allowDuet !== true,
-            disable_stitch: input.allowStitch !== true,
-            brand_content_toggle: input.brandedContent === true,
-            brand_organic_toggle: input.ownBrand === true,
-            is_aigc: input.madeWithAi === true,
-            // Undefined is left out of the JSON: nothing is sent when nothing was chosen.
-            video_cover_timestamp_ms: input.coverTimestampMs,
-          },
-          source_info: {
-            source: "FILE_UPLOAD",
-            video_size: size,
-            chunk_size: chunkSize,
-            total_chunk_count: count,
-          },
-        }),
-      );
+      const answer = await call(input.accessToken, "/v2/post/publish/video/init/", {
+        post_info: {
+          title: input.post.text.trim(),
+          privacy_level: input.privacyLevel,
+          disable_comment: input.allowComment !== true,
+          disable_duet: input.allowDuet !== true,
+          disable_stitch: input.allowStitch !== true,
+          brand_content_toggle: input.brandedContent === true,
+          brand_organic_toggle: input.ownBrand === true,
+          is_aigc: input.madeWithAi === true,
+          // Undefined is left out of the JSON: nothing is sent when nothing was chosen.
+          video_cover_timestamp_ms: input.coverTimestampMs,
+        },
+        source_info: video.url
+          ? { source: "PULL_FROM_URL", video_url: video.url }
+          : {
+              source: "FILE_UPLOAD",
+              video_size: size,
+              chunk_size: chunkSize,
+              total_chunk_count: count,
+            },
+      }).catch((error: unknown) => {
+        // Given an address, TikTok starts at once: without an answer in time, nobody knows
+        // whether it did, and asking again could post twice.
+        const cause = error instanceof SdkError ? error.cause : null;
+        if (video.url && cause instanceof Error && cause.name === "TimeoutError") {
+          throw new SdkError("tiktok", "interrupted", { detail: "no answer to init", cause });
+        }
+        throw error;
+      });
+      const started = dataOf(answer);
       const publishId = asString(started.publish_id);
       const uploadUrl = asString(started.upload_url);
-      if (!publishId || !uploadUrl) {
+      if (!publishId || (!video.url && !uploadUrl)) {
         throw new SdkError("tiktok", "unavailable", { detail: "init without upload_url" });
       }
 
       // Chunks go one after the other; a chunk can be large, so it gets more time than a call.
       const upload = { ...options, timeoutMs: Math.max(options.timeoutMs ?? 0, 10 * 60_000) };
-      for (let index = 0; index < count; index++) {
+      for (let index = 0; uploadUrl && index < count; index++) {
         const first = index * chunkSize;
         const last = index === count - 1 ? size - 1 : first + chunkSize - 1;
         const sent = await send("tiktok", upload, uploadUrl, {
@@ -342,13 +359,16 @@ export function createTikTok(options: TikTokOptions) {
       }
 
       const interval = options.pollIntervalMs ?? 5000;
-      const deadline = Date.now() + (options.pollTimeoutMs ?? 3 * 60_000);
+      const timeout = options.pollTimeoutMs ?? 3 * 60_000;
+      let deadline = Date.now() + timeout;
+      let cancelled = false;
+      const task = { publish_id: publishId };
       for (;;) {
-        const status = dataOf(
-          await call(input.accessToken, "/v2/post/publish/status/fetch/", {
-            publish_id: publishId,
-          }),
-        );
+        // TikTok has the post from here: a status that cannot be read says nothing about it, and
+        // must never be a reason to post again.
+        const status = await call(input.accessToken, "/v2/post/publish/status/fetch/", task)
+          .then(dataOf)
+          .catch((): Record<string, unknown> => ({}));
         if (status.status === "FAILED") failWith(asString(status.fail_reason) ?? "failed");
         if (status.status === "PUBLISH_COMPLETE") {
           // Spelled this way by TikTok; empty while the video is private or under review.
@@ -363,7 +383,15 @@ export function createTikTok(options: TikTokOptions) {
             warnings: [],
           };
         }
-        if (Date.now() >= deadline) return { id: publishId, url: null, warnings: ["processing"] };
+        if (Date.now() >= deadline) {
+          if (uploadUrl) return { id: publishId, url: null, warnings: ["processing"] };
+          if (cancelled) throw new SdkError("tiktok", "interrupted", { detail: "no final status" });
+          // TikTok may try for an hour to fetch a file it cannot reach. Told to stop, it says
+          // for sure whether the post is out: "publish_cancelled", or published after all.
+          cancelled = true;
+          await call(input.accessToken, "/v2/post/publish/cancel/", task).catch(() => null);
+          deadline = Date.now() + timeout;
+        }
         await new Promise((resolve) => setTimeout(resolve, interval));
       }
     },
