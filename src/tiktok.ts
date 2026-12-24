@@ -1,8 +1,9 @@
 /*
  * TikTok, written from the official documentation read on 2026-12-07, the direct post, the media
- * transfer and the sharing guidelines again on 2026-12-23 (https://developers.tiktok.com/doc and
- * /docs/en):
- * - login-kit-web, oauth-user-access-token-management, oauth-error-handling (OAuth v2);
+ * transfer and the sharing guidelines again on 2026-12-23, the revocation on 2026-12-24
+ * (https://developers.tiktok.com/doc and /docs/en):
+ * - login-kit-web, oauth-user-access-token-management, oauth-revoke-a-user-access-token,
+ *   oauth-error-handling (OAuth v2);
  * - tiktok-api-v2-get-user-info, tiktok-api-scopes;
  * - content-posting-api-reference-query-creator-info, …-direct-post, …-get-video-status;
  * - content-posting-api-media-transfer-guide (PULL_FROM_URL, or FILE_UPLOAD in chunks),
@@ -132,8 +133,8 @@ export function createTikTok(options: TikTokOptions) {
       body: JSON.stringify(body),
     });
 
-  async function requestToken(parameters: Record<string, string>): Promise<Tokens> {
-    const response = await send("tiktok", options, `${apiBase}/v2/oauth/token/`, {
+  const oauth = (path: string, parameters: Record<string, string>) =>
+    send("tiktok", options, `${apiBase}/v2/oauth/${path}/`, {
       method: "POST",
       headers: { "content-type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams({
@@ -142,21 +143,28 @@ export function createTikTok(options: TikTokOptions) {
         client_secret: options.clientSecret,
       }),
     });
+
+  /** A refusal of the OAuth endpoints, which have an error format of their own. */
+  function refuseToken(response: HttpResponse): never {
+    const body = asRecord(response.body);
+    const error = asString(body.error);
+    const detail = asString(body.error_description) ?? error ?? "token refused";
+    if (error === "invalid_client" || error === "unauthorized_client") {
+      throw new SdkError("tiktok", "configuration", { status: response.status, detail });
+    }
+    if (error === "server_error" || error === "temporarily_unavailable" || !error) {
+      throw new SdkError("tiktok", "unavailable", { status: response.status, detail });
+    }
+    // A code or a token that is invalid, expired or revoked: the creator agrees again.
+    throw new SdkError("tiktok", "auth_expired", { status: response.status, detail });
+  }
+
+  async function requestToken(parameters: Record<string, string>): Promise<Tokens> {
+    const response = await oauth("token", parameters);
     const body = asRecord(response.body);
     const accessToken = asString(body.access_token);
     // The status of a refusal is not documented: the `error` key is what tells.
-    const error = asString(body.error);
-    if (error || !accessToken) {
-      const detail = asString(body.error_description) ?? error ?? "token refused";
-      if (error === "invalid_client" || error === "unauthorized_client") {
-        throw new SdkError("tiktok", "configuration", { status: response.status, detail });
-      }
-      if (error === "server_error" || error === "temporarily_unavailable" || !error) {
-        throw new SdkError("tiktok", "unavailable", { status: response.status, detail });
-      }
-      // A code or refresh token that is invalid, expired or revoked: the creator agrees again.
-      throw new SdkError("tiktok", "auth_expired", { status: response.status, detail });
-    }
+    if (asString(body.error) || !accessToken) refuseToken(response);
     const now = Date.now();
     const seconds = (value: unknown) => (typeof value === "number" ? value : 0);
     const refreshToken = asString(body.refresh_token);
@@ -227,6 +235,16 @@ export function createTikTok(options: TikTokOptions) {
      */
     refresh(refreshToken: string): Promise<Tokens> {
       return requestToken({ grant_type: "refresh_token", refresh_token: refreshToken });
+    },
+
+    /**
+     * Withdraws the creator's agreement, all of it: the app leaves the connected apps of their
+     * account. TikTok wants an access token that still works, not a refresh token: `refresh` first.
+     */
+    async revoke(accessToken: string): Promise<void> {
+      const response = await oauth("revoke", { token: accessToken });
+      // Accepted, the answer is empty; refused, the `error` key tells it, whatever the status.
+      if (response.status >= 300 || asString(asRecord(response.body).error)) refuseToken(response);
     },
 
     /** The creator behind an access token. The handle comes from the creator info. */
