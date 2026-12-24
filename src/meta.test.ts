@@ -248,7 +248,11 @@ test("Meta's error codes become typed errors", async () => {
     [{ code: 200 }, "permission_denied"],
     [{ code: 4 }, "rate_limited"],
     [{ code: 9, error_subcode: 2207042 }, "rate_limited"],
-    [{ code: 2 }, "unavailable"],
+    // A failure on Meta's side, on the call that publishes: the post may be out.
+    [{ code: 1 }, "interrupted"],
+    [{ code: 2 }, "interrupted"],
+    [{ code: 100, is_transient: true }, "interrupted"],
+    // Not ready to be published: nothing is out.
     [{ code: 9007, error_subcode: 2207027 }, "unavailable"],
     [{ code: 100 }, "invalid_request"],
   ] as const;

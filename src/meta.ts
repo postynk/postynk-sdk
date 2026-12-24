@@ -8,7 +8,7 @@
  * - graph-api/guides/error-handling, instagram-platform/…/reference/error-codes
  */
 import { SdkError, type NetworkId, type SdkErrorCode } from "./errors.ts";
-import { asRecord, asString, send, type HttpResponse } from "./http.ts";
+import { asRecord, asString, send, type HttpResponse, type SendOptions } from "./http.ts";
 import {
   validatePost,
   type Account,
@@ -105,7 +105,7 @@ export function createMeta(options: MetaOptions) {
   const VIDEO_TIMEOUT_MS = 30 * 60_000;
 
   /** Turns Meta's error object into a typed error ("Handling errors", and Instagram's table). */
-  function fail(network: NetworkId, response: HttpResponse): never {
+  function fail(network: NetworkId, response: HttpResponse, publishes = false): never {
     const error = asRecord(asRecord(response.body).error);
     const code = typeof error.code === "number" ? error.code : 0;
     const subcode = typeof error.error_subcode === "number" ? error.error_subcode : 0;
@@ -119,9 +119,11 @@ export function createMeta(options: MetaOptions) {
     }
     // 4, 17, 341, 80001: too many calls; 2207042: Instagram's daily publishing limit.
     else if ([4, 17, 341, 80001].includes(code) || subcode === 2207042) kind = "rate_limited";
-    // 1, 2: "retry"; 9007: the media is not ready yet; is_transient: Meta says to try again.
-    else if (code === 1 || code === 2 || code === 9007 || error.is_transient === true) {
-      kind = "unavailable";
+    // 9007: the media is not ready yet, so nothing was published.
+    else if (code === 9007) kind = "unavailable";
+    // 1, 2, is_transient: a failure on Meta's side. Posts were seen to go out in spite of it.
+    else if (code === 1 || code === 2 || error.is_transient === true) {
+      kind = publishes ? "interrupted" : "unavailable";
     }
     throw new SdkError(network, kind, { status: response.status, ...(detail ? { detail } : {}) });
   }
@@ -136,9 +138,17 @@ export function createMeta(options: MetaOptions) {
     return asRecord(response.body);
   }
 
-  async function post(network: NetworkId, path: string, body: URLSearchParams | FormData) {
-    const response = await send(network, options, `${api}${path}`, { method: "POST", body });
-    if (response.status !== 200) fail(network, response);
+  async function post(
+    network: NetworkId,
+    path: string,
+    body: URLSearchParams | FormData,
+    more: SendOptions = {},
+  ) {
+    const response = await send(network, { ...options, ...more }, `${api}${path}`, {
+      method: "POST",
+      body,
+    });
+    if (response.status !== 200) fail(network, response, more.publishes);
     return asRecord(response.body);
   }
 
@@ -272,7 +282,7 @@ export function createMeta(options: MetaOptions) {
         if (item.alt?.trim()) form.set("alt_text_custom", item.alt.trim());
         if (published && text) form.set("caption", text);
         if (!published) form.set("published", "false");
-        return post("facebook", `${page}/photos`, form);
+        return post("facebook", `${page}/photos`, form, { publishes: published });
       };
 
       let id: string | null;
@@ -315,6 +325,7 @@ export function createMeta(options: MetaOptions) {
             "facebook",
             `${page}/video_stories`,
             new URLSearchParams({ ...access, video_id: videoId, upload_phase: "finish" }),
+            { publishes: true },
           );
           id = asString(finished.post_id) ?? videoId;
           return { id, url: null, warnings: [] };
@@ -328,9 +339,10 @@ export function createMeta(options: MetaOptions) {
             access_token: input.accessToken,
             photo_id: asString(photo.id) ?? "",
           }),
+          { publishes: true },
         );
         id = asString(story.post_id);
-        if (!id) throw new SdkError("facebook", "unavailable", { detail: "story without id" });
+        if (!id) throw new SdkError("facebook", "interrupted", { detail: "story without id" });
         return { id, url: null, warnings: [] };
       }
       if (only?.type === "video") {
@@ -341,15 +353,12 @@ export function createMeta(options: MetaOptions) {
         if (text) form.set("description", text);
         if (only.url) form.set("file_url", only.url);
         else form.set("source", new File([only.bytes as BlobPart], only.name, { type: only.mime }));
-        const response = await send(
-          "facebook",
-          { ...options, timeoutMs: Math.max(options.timeoutMs ?? 0, VIDEO_TIMEOUT_MS) },
-          `${api}${page}/videos`,
-          { method: "POST", body: form },
-        );
-        if (response.status !== 200) fail("facebook", response);
-        id = asString(asRecord(response.body).id);
-        if (!id) throw new SdkError("facebook", "unavailable", { detail: "video without id" });
+        const sent = await post("facebook", `${page}/videos`, form, {
+          timeoutMs: Math.max(options.timeoutMs ?? 0, VIDEO_TIMEOUT_MS),
+          publishes: true,
+        });
+        id = asString(sent.id);
+        if (!id) throw new SdkError("facebook", "interrupted", { detail: "video without id" });
         return {
           id,
           url: `https://www.facebook.com/${input.accountId}/videos/${id}`,
@@ -369,9 +378,9 @@ export function createMeta(options: MetaOptions) {
           const photo = await upload(item, false);
           body.set(`attached_media[${index++}]`, JSON.stringify({ media_fbid: photo.id }));
         }
-        id = asString((await post("facebook", `${page}/feed`, body)).id);
+        id = asString((await post("facebook", `${page}/feed`, body, { publishes: true })).id);
       }
-      if (!id) throw new SdkError("facebook", "unavailable", { detail: "post without id" });
+      if (!id) throw new SdkError("facebook", "interrupted", { detail: "post without id" });
       // "The URL, or permalink, for a Page post is https://www.facebook.com/ + page_post_id".
       return { id, url: `https://www.facebook.com/${id}`, warnings: [] };
     },
@@ -495,13 +504,16 @@ export function createMeta(options: MetaOptions) {
           ...extras,
         });
       }
+      // shortcut: without a clear answer the person looks on Instagram; read the container's
+      // `status_code` ("PUBLISHED") once that happens often.
       const published = await post(
         "instagram",
         `${user}/media_publish`,
         new URLSearchParams({ creation_id: creationId, access_token: input.accessToken }),
+        { publishes: true },
       );
       const id = asString(published.id);
-      if (!id) throw new SdkError("instagram", "unavailable", { detail: "media without id" });
+      if (!id) throw new SdkError("instagram", "interrupted", { detail: "media without id" });
       // The post is out: a link that cannot be read is no reason to fail (or to publish again).
       const url = await get("instagram", `/${id}`, {
         fields: "permalink",

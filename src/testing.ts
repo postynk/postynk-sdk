@@ -1,8 +1,11 @@
-/** A scripted `fetch` for tests: answers in order and records what was sent. */
+/**
+ * A scripted `fetch` for tests: answers in order and records what was sent. An `Error` in the
+ * list is a call that fails on the way.
+ */
 export type Sent = { url: string; method: string; headers: Headers; body: string };
 
 export function fakeFetch(
-  answers: { status?: number; body?: unknown; headers?: Record<string, string> }[],
+  answers: ({ status?: number; body?: unknown; headers?: Record<string, string> } | Error)[],
 ) {
   const sent: Sent[] = [];
   const queue = [...answers];
@@ -25,6 +28,7 @@ export function fakeFetch(
                 ? `bytes:${body.byteLength}`
                 : "",
     });
+    if (answer instanceof Error) throw answer;
     return new Response(answer.body === undefined ? null : JSON.stringify(answer.body), {
       status: answer.status ?? 200,
       headers: answer.headers,

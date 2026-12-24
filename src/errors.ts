@@ -9,8 +9,8 @@ export type NetworkId = "linkedin" | "telegram" | "facebook" | "instagram" | "yo
  * - `rate_limited`: too many calls; `retryAfterSeconds` says when to retry, when known.
  * - `unavailable`: the network or the connection failed; safe to retry later.
  * - `configuration`: the app's own credentials are wrong (client secret, bot token).
- * - `interrupted`: the network stopped answering when the post may already be on its way: look
- *   on the network before posting again.
+ * - `interrupted`: the network gave no clear answer to the call that publishes, so the post may
+ *   be out: look on the network before posting again.
  */
 export type SdkErrorCode =
   | "auth_expired"

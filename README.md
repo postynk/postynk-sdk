@@ -39,6 +39,10 @@ Every failure is an `SdkError` with a `code` the app can act on (`auth_expired`,
 `configuration`, `interrupted`), `retryable`, and `retryAfterSeconds` when the network says how long
 to wait. `detail` holds the network's own message, for logs only.
 
+`interrupted` means that the call that makes the post public got no clear answer: too late, cut, or
+a server error. The post may be out, so it is not `retryable`: look on the network first. A post
+that never left (connection refused, no network) is `unavailable`, and may go again.
+
 Tokens and bot tokens are secrets: store them encrypted, never send them to a browser. The SDK
 keeps nothing and logs nothing.
 

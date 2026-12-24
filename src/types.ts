@@ -4,7 +4,7 @@ import type { NetworkId } from "./errors.ts";
 export type ClientOptions = {
   /** Replace the global `fetch` (tests, proxies, instrumentation). */
   fetch?: typeof fetch;
-  /** Abort a call after this many milliseconds (default 15 000). */
+  /** Abort a call after this many ms (default 15 000, and 60 000 for the call that publishes). */
   timeoutMs?: number;
 };
 

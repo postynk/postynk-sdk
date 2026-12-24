@@ -45,6 +45,13 @@ test("an unknown chat and a private conversation are both 'not found'", async ()
   ).rejects.toMatchObject({ code: "not_found" });
 });
 
+test("a question left without answer posts nothing: it may be asked again", async () => {
+  const { fetch } = fakeFetch([new DOMException("The operation timed out.", "TimeoutError")]);
+  await expect(
+    createTelegram({ botToken: "1:T", fetch }).getAccount("@atelierkoffi"),
+  ).rejects.toMatchObject({ code: "unavailable", retryable: true });
+});
+
 test("publishing in a channel needs an administrator allowed to post", async () => {
   const channel = { id: "-1001", kind: "channel" } as const;
   const check = (member: object) => {
@@ -117,7 +124,8 @@ test("error codes become typed errors, with the wait asked by Telegram", async (
     [ko(403), "permission_denied", undefined],
     [ko(429, { retry_after: 7 }), "rate_limited", 7],
     [ko(400), "invalid_request", undefined],
-    [ko(502), "unavailable", undefined],
+    // A server error says nothing about the message: it may be out.
+    [ko(502), "interrupted", undefined],
   ] as const;
   for (const [answer, code, retryAfterSeconds] of cases) {
     const { fetch } = fakeFetch([answer]);
