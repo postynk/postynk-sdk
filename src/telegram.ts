@@ -95,7 +95,9 @@ export function createTelegram(options: TelegramOptions) {
     on400: SdkErrorCode = "invalid_request",
   ): Promise<unknown> {
     const form = parameters instanceof FormData;
-    const response = await send("telegram", options, `${base}/${method}`, {
+    // Every "send…" method used here puts a message in the chat.
+    const publishes = method.startsWith("send");
+    const response = await send("telegram", { ...options, publishes }, `${base}/${method}`, {
       method: "POST",
       // Files travel as multipart/form-data (the runtime writes that header with its boundary).
       ...(form ? {} : { headers: { "content-type": "application/json" } }),

@@ -455,7 +455,8 @@ export function createLinkedIn(options: LinkedInOptions) {
           : images.length > 1
             ? { content: { multiImage: { images } } }
             : {};
-      const response = await send("linkedin", options, `${apiBase}/rest/posts`, {
+      const publishing = { ...options, publishes: true };
+      const response = await send("linkedin", publishing, `${apiBase}/rest/posts`, {
         method: "POST",
         headers,
         body: JSON.stringify({
@@ -476,8 +477,9 @@ export function createLinkedIn(options: LinkedInOptions) {
           isReshareDisabledByAuthor: input.allowReshare === false,
         }),
       });
+      if (response.status !== 201) fail(response);
       const id = response.headers.get("x-restli-id");
-      if (response.status !== 201 || !id) fail(response);
+      if (!id) throw new SdkError("linkedin", "interrupted", { detail: "post without id" });
       return { id, url: `https://www.linkedin.com/feed/update/${id}/`, warnings: [] };
     },
 

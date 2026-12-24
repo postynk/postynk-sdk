@@ -261,10 +261,16 @@ export function createYouTube(options: YouTubeOptions) {
       if (started.status !== 200 || !session) fail(started);
 
       // shortcut: the video goes in one request, upgrade to chunks with resume (308) when
-      // videos larger than a few hundred megabytes are accepted.
+      // videos larger than a few hundred megabytes are accepted. Without a clear answer the
+      // person looks on YouTube; ask the session ("Content-Range: bytes */<size>") once that
+      // happens often.
       const uploaded = await send(
         "youtube",
-        { ...options, timeoutMs: Math.max(options.timeoutMs ?? 0, 30 * 60_000) },
+        {
+          ...options,
+          timeoutMs: Math.max(options.timeoutMs ?? 0, 30 * 60_000),
+          publishes: true,
+        },
         session,
         {
           method: "PUT",
@@ -272,8 +278,7 @@ export function createYouTube(options: YouTubeOptions) {
           body: video.bytes as BodyInit,
         },
       );
-      const id = asString(asRecord(uploaded.body).id);
-      if ((uploaded.status !== 200 && uploaded.status !== 201) || !id) {
+      if (uploaded.status !== 200 && uploaded.status !== 201) {
         // 308: YouTube kept only a part; 404: the session expired. Both start again from zero.
         if (uploaded.status === 308 || uploaded.status === 404) {
           throw new SdkError("youtube", "unavailable", {
@@ -283,6 +288,8 @@ export function createYouTube(options: YouTubeOptions) {
         }
         fail(uploaded);
       }
+      const id = asString(asRecord(uploaded.body).id);
+      if (!id) throw new SdkError("youtube", "interrupted", { detail: "video without id" });
       return { id, url: `https://www.youtube.com/watch?v=${id}`, warnings: [] };
     },
   };

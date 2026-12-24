@@ -95,7 +95,8 @@ test("network answers become typed errors", async () => {
     [403, "permission_denied", false],
     [426, "configuration", false],
     [429, "rate_limited", true],
-    [503, "unavailable", true],
+    // A server error to the call that publishes: nobody knows whether the post is out.
+    [503, "interrupted", false],
     [422, "invalid_request", false],
   ] as const;
   for (const [status, code, retryable] of cases) {

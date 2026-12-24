@@ -13,7 +13,7 @@
  * accounts, visible to the creator alone ("SELF_ONLY").
  */
 import { SdkError, type SdkErrorCode } from "./errors.ts";
-import { asRecord, asString, send, type HttpResponse } from "./http.ts";
+import { asRecord, asString, send, type HttpResponse, type SendOptions } from "./http.ts";
 import {
   validatePost,
   type Account,
@@ -122,8 +122,8 @@ export function createTikTok(options: TikTokOptions) {
     return asRecord(body.data);
   }
 
-  const call = (accessToken: string, path: string, body: unknown) =>
-    send("tiktok", options, `${apiBase}${path}`, {
+  const call = (accessToken: string, path: string, body: unknown, more: SendOptions = {}) =>
+    send("tiktok", { ...options, ...more }, `${apiBase}${path}`, {
       method: "POST",
       headers: {
         authorization: `Bearer ${accessToken}`,
@@ -296,7 +296,7 @@ export function createTikTok(options: TikTokOptions) {
       const size = video.bytes.byteLength;
       const { chunkSize, count } = tiktokChunks(size);
 
-      const answer = await call(input.accessToken, "/v2/post/publish/video/init/", {
+      const request = {
         post_info: {
           title: input.post.text.trim(),
           privacy_level: input.privacyLevel,
@@ -317,27 +317,25 @@ export function createTikTok(options: TikTokOptions) {
               chunk_size: chunkSize,
               total_chunk_count: count,
             },
-      }).catch((error: unknown) => {
-        // Given an address, TikTok starts at once: without an answer in time, nobody knows
-        // whether it did, and asking again could post twice.
-        const cause = error instanceof SdkError ? error.cause : null;
-        if (video.url && cause instanceof Error && cause.name === "TimeoutError") {
-          throw new SdkError("tiktok", "interrupted", { detail: "no answer to init", cause });
-        }
-        throw error;
-      });
-      const started = dataOf(answer);
+      };
+      // Given an address, TikTok starts at once; otherwise it waits for the last chunk.
+      const publishes = Boolean(video.url);
+      const started = dataOf(
+        await call(input.accessToken, "/v2/post/publish/video/init/", request, { publishes }),
+      );
       const publishId = asString(started.publish_id);
       const uploadUrl = asString(started.upload_url);
       if (!publishId || (!video.url && !uploadUrl)) {
-        throw new SdkError("tiktok", "unavailable", { detail: "init without upload_url" });
+        const code = publishes ? "interrupted" : "unavailable";
+        throw new SdkError("tiktok", code, { detail: "init without upload_url" });
       }
 
       // Chunks go one after the other; a chunk can be large, so it gets more time than a call.
-      const upload = { ...options, timeoutMs: Math.max(options.timeoutMs ?? 0, 10 * 60_000) };
+      const timeoutMs = Math.max(options.timeoutMs ?? 0, 10 * 60_000);
       for (let index = 0; uploadUrl && index < count; index++) {
         const first = index * chunkSize;
         const last = index === count - 1 ? size - 1 : first + chunkSize - 1;
+        const upload = { ...options, timeoutMs, publishes: index === count - 1 };
         const sent = await send("tiktok", upload, uploadUrl, {
           method: "PUT",
           headers: {
