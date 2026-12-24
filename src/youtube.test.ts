@@ -64,6 +64,24 @@ test("a revoked agreement asks to reconnect, a wrong secret is a configuration e
   });
 });
 
+test("the agreement is withdrawn with the token in the body, never in the address", async () => {
+  const { fetch, sent } = fakeFetch([
+    { body: {} },
+    { status: 400, body: { error: "invalid_token", error_description: "Token expired" } },
+    { status: 503, body: { error: "backend_error" } },
+  ]);
+  const client = createYouTube({ ...app, fetch });
+  await client.revoke("AT");
+  expect(sent[0]).toMatchObject({
+    url: "https://oauth2.googleapis.com/revoke",
+    method: "POST",
+    body: "token=AT",
+  });
+  expect(sent[0]?.headers.get("content-type")).toBe("application/x-www-form-urlencoded");
+  await expect(client.revoke("OLD")).rejects.toMatchObject({ code: "auth_expired" });
+  await expect(client.revoke("AT")).rejects.toMatchObject({ code: "unavailable" });
+});
+
 test("the channel becomes an account; a Google account without channel is not found", async () => {
   const { fetch, sent } = fakeFetch([
     {

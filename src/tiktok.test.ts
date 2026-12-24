@@ -52,6 +52,27 @@ test("tokens carry both expiry dates; a refusal is read from the error key", asy
   await expect(client.refresh("RT")).rejects.toMatchObject({ code: "configuration" });
 });
 
+test("the agreement is withdrawn with the app's keys; a refusal is read from the error key", async () => {
+  const { fetch, sent } = fakeFetch([
+    { body: {} },
+    // "A successful request returns an empty response body."
+    { status: 200 },
+    { body: { error: "invalid_grant", error_description: "expired", log_id: "1" } },
+    { status: 502, body: {} },
+  ]);
+  const client = createTikTok({ ...app, fetch });
+  await client.revoke("AT");
+  await client.revoke("AT");
+  expect(sent[0]).toMatchObject({
+    url: "https://open.tiktokapis.com/v2/oauth/revoke/",
+    method: "POST",
+    body: "token=AT&client_key=key&client_secret=secret",
+  });
+  expect(sent[0]?.headers.get("content-type")).toBe("application/x-www-form-urlencoded");
+  await expect(client.revoke("OLD")).rejects.toMatchObject({ code: "auth_expired" });
+  await expect(client.revoke("AT")).rejects.toMatchObject({ code: "unavailable" });
+});
+
 test("the account takes its handle from the creator info", async () => {
   const { fetch, sent } = fakeFetch([
     {

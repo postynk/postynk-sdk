@@ -1,11 +1,12 @@
 /*
- * YouTube, written from the official documentation read on 2026-12-07
- * (https://developers.google.com):
- * - identity/protocols/oauth2/web-server (offline access, refresh tokens);
+ * YouTube, written from the official documentation read on 2026-12-07, the revocation on
+ * 2026-12-24 (https://developers.google.com):
+ * - identity/protocols/oauth2/web-server (offline access, refresh tokens, token revocation);
  * - youtube/v3/docs/channels/list (`mine=true`), youtube/v3/docs/videos and videos/insert;
  * - youtube/v3/guides/using_resumable_upload_protocol;
  * - youtube/v3/docs/errors and core_errors, youtube/v3/determine_quota_cost;
- * - youtube/terms/developer-policies (the person chooses the privacy status and sees the channel).
+ * - youtube/terms/developer-policies (the person chooses the privacy status and sees the channel;
+ *   an app where they withdraw their agreement revokes the token right away).
  * Scope today: one video uploaded on the person's own channel. Thumbnails, playlists and
  * scheduled premieres are not written.
  */
@@ -109,6 +110,21 @@ export function createYouTube(options: YouTubeOptions) {
     });
   }
 
+  /** A refusal of Google's OAuth server, which has an error format of its own. */
+  function refuseToken(response: HttpResponse): never {
+    const body = asRecord(response.body);
+    const error = asString(body.error);
+    const detail = asString(body.error_description) ?? error ?? "token refused";
+    if (error === "invalid_client" || error === "unauthorized_client") {
+      throw new SdkError("youtube", "configuration", { status: response.status, detail });
+    }
+    if (response.status >= 500) {
+      throw new SdkError("youtube", "unavailable", { status: response.status, detail });
+    }
+    // invalid_grant, invalid_token: the code or the token expired or was revoked: agree again.
+    throw new SdkError("youtube", "auth_expired", { status: response.status, detail });
+  }
+
   async function requestToken(parameters: Record<string, string>): Promise<Tokens> {
     const response = await send("youtube", options, `${tokenBase}/token`, {
       method: "POST",
@@ -121,18 +137,7 @@ export function createYouTube(options: YouTubeOptions) {
     });
     const body = asRecord(response.body);
     const accessToken = asString(body.access_token);
-    if (response.status !== 200 || !accessToken) {
-      const error = asString(body.error);
-      const detail = asString(body.error_description) ?? error ?? "token refused";
-      if (error === "invalid_client" || error === "unauthorized_client") {
-        throw new SdkError("youtube", "configuration", { status: response.status, detail });
-      }
-      if (response.status >= 500) {
-        throw new SdkError("youtube", "unavailable", { status: response.status, detail });
-      }
-      // invalid_grant: the code or the refresh token expired or was revoked: agree again.
-      throw new SdkError("youtube", "auth_expired", { status: response.status, detail });
-    }
+    if (response.status !== 200 || !accessToken) refuseToken(response);
     const now = Date.now();
     const seconds = (value: unknown) => (typeof value === "number" ? value : 0);
     const refreshToken = asString(body.refresh_token);
@@ -184,6 +189,20 @@ export function createYouTube(options: YouTubeOptions) {
      */
     refresh(refreshToken: string): Promise<Tokens> {
       return requestToken({ grant_type: "refresh_token", refresh_token: refreshToken });
+    },
+
+    /**
+     * Withdraws the person's agreement, with an access or a refresh token. Google ends all of it,
+     * not one token: everything this person allowed to the app's Google Cloud project stops
+     * working. Call it once nothing else uses the account.
+     */
+    async revoke(token: string): Promise<void> {
+      const response = await send("youtube", options, `${tokenBase}/revoke`, {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({ token }),
+      });
+      if (response.status !== 200) refuseToken(response);
     },
 
     /** The person's own channel. `not_found` when the Google account has no channel. */

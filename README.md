@@ -34,6 +34,11 @@ await telegram.assertCanPublish(channel); // sends nothing
 await telegram.publish({ accountId: channel.id, handle: channel.handle, post: { text } });
 ```
 
+When a person disconnects their account, YouTube and TikTok want the app to withdraw the agreement
+too: `revoke(accessToken)`, with a token that still works (`refresh` gives one). The whole agreement
+ends, not one token; at Google, everything the person allowed to the app's Google Cloud project. Call
+it once nothing else uses the account.
+
 Every failure is an `SdkError` with a `code` the app can act on (`auth_expired`,
 `permission_denied`, `not_found`, `invalid_request`, `rate_limited`, `unavailable`,
 `configuration`, `interrupted`), `retryable`, and `retryAfterSeconds` when the network says how long
